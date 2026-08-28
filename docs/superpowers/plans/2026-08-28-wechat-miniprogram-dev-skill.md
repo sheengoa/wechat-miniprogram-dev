@@ -684,3 +684,17 @@ git commit -m "文档：套件 README 与安装说明"
 ## 计划范围说明（重要）
 
 设计文档第 10 节的 **A（实战全流程验证）与 B（photography-booking 回归验证）不在本计划内**：两者需要用户在环（选真实项目 idea、逐门禁确认、真机/AppID 依赖），且设计文档明确"验证项目届时用户定"。本计划交付物为**通过静态校验、可安装、可触发**的完整套件。A/B 验证应在执行方与用户另开工作会话进行，产出的修正以增量提交回本仓库。
+
+---
+
+## 执行结果（2026-08-28）
+
+- 11 个任务全部完成并通过逐任务审查；分支 `wechat-miniprogram-dev`，最终 HEAD `9299761`。
+- 修复环记录：Task 2 一轮（2 项）、Task 8 两轮（AGENTS.md 保真：内容密度/唯一标识/异步加载条款）、最终审查修复波次一轮（speedcode 路径口径、appid 命令口径、README 两处、types 版本例外），均经范围重审闭环。
+- 计划自身缺陷备查：中英文约束与 Task 10 保留原文的张力（已裁决）、Task 6 布局 A 归属事实错误（已修正）、任务间 state.md 接口未对齐（Task 11 集成修复闭环）、quick_validate 传参形式、`--list` 需 `--full-depth`、LICENSE 未纳入任务清单。
+
+### 合并后待办（优先级序）
+1. **A/B 实战验证**（设计文档第 10 节，用户在环）——优先于一切 deferred minor。
+2. 推远端前补 LICENSE 文件。
+3. 推远端后实测 `npx skills add <远端仓库> -g --full-depth` 并回填 README 验证声明。
+4. 顺手小修（最终审查 triage 为"合并后修"）：selection.md 裁决问句加用户偏好维度、src/ 列举加"等"、dev-native.md 布局 B 注册路径前缀半句、release.md 被拒清单行内"以官方为准"、wechat-devtools.md 相对路径注记。
