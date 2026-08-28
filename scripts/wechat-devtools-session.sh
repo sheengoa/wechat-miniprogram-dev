@@ -47,9 +47,9 @@ APPIMG=$(find_appimage) || { log "未找到微信开发者工具 AppImage，设 
 
 # 清理所有残留 DevTools 实例（不信任 .ide-status，旧实例可能登录过期或端口冲突）
 cleanup(){
-  # 直接 kill -9 所有相关进程，不等优雅退出
-  pkill -9 -f 'wechat[-]devtools' 2>/dev/null
-  pkill -9 -f 'wechat-devtools-cli' 2>/dev/null
+  # 用精确 pattern 避免杀自身（脚本路径含 wechat-devtools-session）
+  pkill -9 -f 'wechat[-]devtools[.]AppImage' 2>/dev/null
+  pkill -9 -f 'wechat[-]devtools[.]cli' 2>/dev/null
   sleep 2
   rm -f ~/.config/wechat-devtools/Default/.ide ~/.config/wechat-devtools/Default/.ide-status
 }
