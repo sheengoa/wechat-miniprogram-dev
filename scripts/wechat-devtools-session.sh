@@ -19,6 +19,13 @@ PROBE_RETRY=5     # 探针最大尝试次数
 
 log(){ echo "$(date +%H:%M:%S) $*"; }
 
+# 强杀：pkill SIGTERM → 等 3s → kill -9。用 timeout 包裹防止卡死
+kill_force(){
+  local pat="$1"
+  timeout 5 bash -c "pkill -f '$pat' 2>/dev/null; sleep 3; pgrep -f '$pat' 2>/dev/null | xargs -r kill -9 2>/dev/null" 2>/dev/null
+  sleep 1
+}
+
 # AppImage 发现：环境变量 > 常见路径 > PATH 中的 wechat-devtools
 find_appimage(){
   if [ -n "${WECHAT_DEVTOOLS_APPIMAGE:-}" ]; then echo "$WECHAT_DEVTOOLS_APPIMAGE"; return 0; fi
@@ -46,10 +53,7 @@ cleanup(){
     return 0
   fi
   # 未运行：清理残留进程和陈旧端口文件
-  pkill -f 'wechat[-]devtools' 2>/dev/null
-  sleep 4
-  pgrep -f 'wechat[-]devtools' 2>/dev/null | xargs -r kill -9 2>/dev/null
-  sleep 2
+  kill_force 'wechat[-]devtools'
   rm -f ~/.config/wechat-devtools/Default/.ide ~/.config/wechat-devtools/Default/.ide-status
 }
 
@@ -137,7 +141,7 @@ else
   done
   if [ "$st" != "On" ]; then
     log "L2: IDE 未就绪，尝试加 --no-sandbox 重启"
-    pkill -f 'wechat[-]devtools' 2>/dev/null; sleep 3
+    kill_force 'wechat[-]devtools'
     nohup "$APPIMG" --appimage-extract-and-run --disable-gpu --no-sandbox >/tmp/wechat-devtools.log 2>&1 &
     SECONDS_TOTAL=0
     while [ $SECONDS_TOTAL -lt 60 ]; do
@@ -171,8 +175,7 @@ done
 # L1: cli auto 挂自动化，端口未绑定时杀残留重试
 log "cli auto 挂自动化（stdin 保活，setsid 脱离调用方进程组）"
 # 先杀残留 auto 进程，避免端口冲突
-pkill -f 'wechat-devtools-cli.*auto' 2>/dev/null
-sleep 2
+kill_force 'wechat-devtools-cli.*auto'
 BOUND=0
 for attempt in 1 2; do
   setsid bash -c "sleep infinity | exec '$CLI' auto --project '$PROJ' --auto-port '$AUTO_PORT' >/tmp/wdt-auto.log 2>&1" >/dev/null 2>&1 &
@@ -189,8 +192,7 @@ const a=require('$(find_automator)');a.connect({wsEndpoint:'ws://127.0.0.1:'+pro
   done
   [ "$BOUND" = 1 ] && break
   log "L2: 自动化端口未绑定（第 ${attempt}/2 次），杀残留重试"
-  pkill -f 'wechat-devtools-cli.*auto' 2>/dev/null
-  sleep 2
+  kill_force 'wechat-devtools-cli.*auto'
 done
 [ "$BOUND" = 1 ] || { log "L3: 自动化端口 $AUTO_PORT 未绑定（两次尝试），检查 /tmp/wdt-auto.log"; exit 1; }
 log "自动化端口 $AUTO_PORT 已绑定且可连接"
