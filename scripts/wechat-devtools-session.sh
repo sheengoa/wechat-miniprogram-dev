@@ -14,6 +14,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 AUTOMATOR_DIR="${WECHAT_AUTOMATOR_DIR:-/tmp/wechat-devtools-automator}"
 BUDGET_STAGE=80   # 单阶段秒数预算
 BUDGET_TOTAL=420  # 整体预算
+OPEN_RETRY=2      # cli open 最大尝试次数
+PROBE_RETRY=5     # 探针最大尝试次数
 
 log(){ echo "$(date +%H:%M:%S) $*"; }
 
@@ -55,12 +57,10 @@ cleanup(){
 find_cli(){
   if [ -n "${WECHAT_DEVTOOLS_CLI:-}" ]; then echo "$WECHAT_DEVTOOLS_CLI"; return 0; fi
   local c
-  # AppImage 解压后 cli 通常在同级 bin/
   local appimg_dir
   appimg_dir=$(dirname "$APPIMG")
   c=$(find "$appimg_dir" -maxdepth 2 -name 'wechat-devtools-cli' -type f 2>/dev/null | head -1)
   [ -n "$c" ] && { echo "$c"; return 0; }
-  # 常驻 squashfs-root
   c=$(find "$HOME/.cache/wechat-devtools/squashfs-root/bin" /tmp/appimage_extracted_*/bin \
       -maxdepth 1 -name 'wechat-devtools-cli' -type f 2>/dev/null | head -1)
   [ -n "$c" ] && { echo "$c"; return 0; }
@@ -71,7 +71,6 @@ find_cli(){
 find_automator(){
   if [ -n "${AUTOMATOR_PATH:-}" ]; then echo "$AUTOMATOR_PATH"; return 0; fi
   [ -d "$AUTOMATOR_DIR/node_modules/miniprogram-automator" ] && { echo "$AUTOMATOR_DIR/node_modules/miniprogram-automator"; return 0; }
-  # 用 ensure 脚本安装并获取路径
   local out
   out=$(bash "$SCRIPT_DIR/ensure-wechat-automator.sh" 2>/dev/null) && {
     echo "$out" | python3 -c "import sys,json; print(json.load(sys.stdin)['automatorDir'])" 2>/dev/null && return 0
@@ -95,6 +94,27 @@ const automator = require('$ap')
 " 2>/dev/null
 }
 
+# L2: 探针失败时尝试 reLaunch 首页触发导航
+probe_with_relaunch(){
+  local ap
+  ap=$(find_automator)
+  timeout 30 node -e "
+const automator = require('$ap')
+;(async () => {
+  const mp = await automator.connect({ wsEndpoint: 'ws://127.0.0.1:' + process.env.AUTO_PORT })
+  let p = await mp.currentPage()
+  if (!p || !p.path.startsWith('pages/')) {
+    try { await mp.reLaunch('/pages/index/index'); } catch(e) {}
+    await new Promise(r => setTimeout(r, 3000))
+    p = await mp.currentPage()
+  }
+  console.log('PAGE ' + (p ? p.path : 'null'))
+  await mp.disconnect()
+  process.exit(0)
+})().catch(() => process.exit(2))
+" 2>/dev/null
+}
+
 ### 主流程（整体预算保护）
 SECONDS_TOTAL=0
 MAIN_DEADLINE=$BUDGET_TOTAL
@@ -108,14 +128,25 @@ if [ "$st" = "On" ]; then
 else
   log "L1 清理旧实例与陈旧端口文件"
   cleanup
-  log "启动 IDE（--disable-gpu 绕开 Linux Skyline 后端故障）"
+  log "L1 启动 IDE（--disable-gpu 绕开 Linux Skyline 后端故障）"
   nohup "$APPIMG" --appimage-extract-and-run --disable-gpu --disable-software-rasterizer >/tmp/wechat-devtools.log 2>&1 &
   while [ $SECONDS_TOTAL -lt $MAIN_DEADLINE ]; do
     sleep 4; SECONDS_TOTAL=$((SECONDS_TOTAL+4))
     st=$(cat ~/.config/wechat-devtools/Default/.ide-status 2>/dev/null)
     [ "$st" = "On" ] && break
   done
-  [ "$st" = "On" ] || { log "L3: IDE 未就绪，清理后可重试"; exit 1; }
+  if [ "$st" != "On" ]; then
+    log "L2: IDE 未就绪，尝试加 --no-sandbox 重启"
+    pkill -f 'wechat[-]devtools' 2>/dev/null; sleep 3
+    nohup "$APPIMG" --appimage-extract-and-run --disable-gpu --no-sandbox >/tmp/wechat-devtools.log 2>&1 &
+    SECONDS_TOTAL=0
+    while [ $SECONDS_TOTAL -lt 60 ]; do
+      sleep 4; SECONDS_TOTAL=$((SECONDS_TOTAL+4))
+      st=$(cat ~/.config/wechat-devtools/Default/.ide-status 2>/dev/null)
+      [ "$st" = "On" ] && break
+    done
+    [ "$st" = "On" ] || { log "L3: IDE 启动失败（两次尝试），检查日志 /tmp/wechat-devtools.log"; exit 1; }
+  fi
   log "IDE On 端口=$(cat ~/.config/wechat-devtools/Default/.ide 2>/dev/null)"
   sleep 5
 fi
@@ -123,27 +154,69 @@ fi
 CLI=$(find_cli) || { log "未找到 wechat-devtools-cli，先启动一次 DevTools 或设 WECHAT_DEVTOOLS_CLI"; exit 1; }
 log "CLI: $CLI"
 
+# L1: cli open 触发编译，失败重试一次
 log "cli open 触发编译（cli auto 不会编译，模拟器不渲染则自动化聋）"
-timeout "$BUDGET_STAGE" bash -c "sleep infinity | '$CLI' open --project '$PROJ' >/tmp/wdt-open.log 2>&1 & sleep 35; kill %1 2>/dev/null" 2>/dev/null
-grep -qE '✔ open|open$' /tmp/wdt-open.log 2>/dev/null && log "open 完成" || log "open 输出未见成功标记（继续，靠探针裁决）"
-
-log "cli auto 挂自动化（stdin 保活，setsid 脱离调用方进程组）"
-setsid bash -c "sleep infinity | exec '$CLI' auto --project '$PROJ' --auto-port '$AUTO_PORT' >/tmp/wdt-auto.log 2>&1" >/dev/null 2>&1 &
-BOUND=0
-for i in $(seq 1 15); do
-  sleep 3; SECONDS_TOTAL=$((SECONDS_TOTAL+3))
-  ss -tln 2>/dev/null | grep -q ":$AUTO_PORT " && BOUND=1 && break
+OPEN_OK=0
+for attempt in $(seq 1 $OPEN_RETRY); do
+  timeout "$BUDGET_STAGE" bash -c "sleep infinity | '$CLI' open --project '$PROJ' >/tmp/wdt-open.log 2>&1 & sleep 35; kill %1 2>/dev/null" 2>/dev/null
+  if grep -qE '✔ open|open$' /tmp/wdt-open.log 2>/dev/null; then
+    log "open 完成（第 ${attempt} 次）"
+    OPEN_OK=1; break
+  fi
+  log "open 未见成功标记（第 ${attempt}/${OPEN_RETRY} 次），重试"
+  sleep 3
 done
-[ "$BOUND" = 1 ] || { log "L3: 自动化端口 $AUTO_PORT 未绑定"; exit 1; }
-log "自动化端口 $AUTO_PORT 已绑定"
+[ "$OPEN_OK" = 0 ] && log "L2: cli open 多次未见成功标记，靠探针裁决"
 
-log "探针等待模拟器就绪（总预算内循环，单次 25s）"
-while [ $SECONDS_TOTAL -lt $MAIN_DEADLINE ]; do
+# L1: cli auto 挂自动化，端口未绑定时杀残留重试
+log "cli auto 挂自动化（stdin 保活，setsid 脱离调用方进程组）"
+# 先杀残留 auto 进程，避免端口冲突
+pkill -f 'wechat-devtools-cli.*auto' 2>/dev/null
+sleep 2
+BOUND=0
+for attempt in 1 2; do
+  setsid bash -c "sleep infinity | exec '$CLI' auto --project '$PROJ' --auto-port '$AUTO_PORT' >/tmp/wdt-auto.log 2>&1" >/dev/null 2>&1 &
+  for i in $(seq 1 20); do
+    sleep 3; SECONDS_TOTAL=$((SECONDS_TOTAL+3))
+    # ss 检测 + node 探针双重验证
+    if ss -tln 2>/dev/null | grep -q ":$AUTO_PORT "; then
+      if AUTO_PORT=$AUTO_PORT timeout 10 node -e "
+const a=require('$(find_automator)');a.connect({wsEndpoint:'ws://127.0.0.1:'+process.env.AUTO_PORT}).then(m=>{m.disconnect();process.exit(0)}).catch(()=>process.exit(1))
+" 2>/dev/null; then
+        BOUND=1; break
+      fi
+    fi
+  done
+  [ "$BOUND" = 1 ] && break
+  log "L2: 自动化端口未绑定（第 ${attempt}/2 次），杀残留重试"
+  pkill -f 'wechat-devtools-cli.*auto' 2>/dev/null
+  sleep 2
+done
+[ "$BOUND" = 1 ] || { log "L3: 自动化端口 $AUTO_PORT 未绑定（两次尝试），检查 /tmp/wdt-auto.log"; exit 1; }
+log "自动化端口 $AUTO_PORT 已绑定且可连接"
+
+# 探针等待模拟器就绪：先常规探针，失败后 reLaunch 首页触发导航
+log "探针等待模拟器就绪（总预算内循环）"
+PROBE_OK=0
+for i in $(seq 1 $PROBE_RETRY); do
   R=$(AUTO_PORT=$AUTO_PORT probe_once | tail -1)
   case "$R" in
-    PAGE\ pages/*) log "就绪: $R"; log "SESSION READY"; exit 0 ;;
-    *) sleep 3; SECONDS_TOTAL=$((SECONDS_TOTAL+28)) ;;
+    PAGE\ pages/*) log "就绪: $R"; PROBE_OK=1; break ;;
+    *)
+      if [ $i -eq 3 ]; then
+        log "L2: 探针第 ${i} 次失败，尝试 reLaunch 首页触发导航"
+        R=$(AUTO_PORT=$AUTO_PORT probe_with_relaunch | tail -1)
+        case "$R" in
+          PAGE\ pages/*) log "就绪(reLaunch): $R"; PROBE_OK=1; break ;;
+        esac
+      fi
+      sleep 3; SECONDS_TOTAL=$((SECONDS_TOTAL+28))
+      ;;
   esac
 done
+if [ "$PROBE_OK" = 1 ]; then
+  log "SESSION READY"
+  exit 0
+fi
 log "L3: 模拟器总预算 ${MAIN_DEADLINE}s 内未就绪——按守则排查（cli open 是否编译/项目是否黑屏/AppID 类型）"
 exit 1

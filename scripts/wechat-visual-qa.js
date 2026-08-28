@@ -346,13 +346,33 @@ async function runAi(miniProgram, args, selectors, config) {
     '.typing'
   ]);
 
-  const miniProgram = await automator.launch({
-    cliPath,
-    projectPath: args.project,
-    port: args.port || Number(process.env.WECHAT_PORT || 29431),
-    timeout: 60000,
-    args: ['--lang', 'zh']
-  });
+  const port = args.port || Number(process.env.WECHAT_PORT || 29431);
+
+  let miniProgram;
+  const portInUse = spawnSync('bash', ['-lc', `ss -tln 2>/dev/null | grep -q ":${port} "`]).status === 0;
+  if (portInUse) {
+    console.log(`Port ${port} detected in use, connecting to existing auto session...`);
+    const wsEndpoint = `ws://127.0.0.1:${port}`;
+    try {
+      miniProgram = await withTimeout(
+        () => automator.connect({ wsEndpoint }),
+        30000,
+        'Automator connect'
+      );
+    } catch (connectErr) {
+      console.error(`Failed to connect on port ${port}: ${connectErr.message}`);
+      console.error('The auto server may not be running. Try running wechat-devtools-session.sh first, or use a different --port.');
+      throw connectErr;
+    }
+  } else {
+    miniProgram = await automator.launch({
+      cliPath,
+      projectPath: args.project,
+      port,
+      timeout: 60000,
+      args: ['--lang', 'zh']
+    });
+  }
 
   try {
     if (args.evalFile) {
