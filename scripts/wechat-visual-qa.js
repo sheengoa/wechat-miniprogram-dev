@@ -251,7 +251,13 @@ async function inspectSelectors(miniProgram, page, selectors, timeout) {
 
 async function capture(miniProgram, page, outDir, label, selectors, args) {
   const file = path.join(outDir, `${label}.png`);
-  await withTimeout(() => miniProgram.screenshot({ path: file }), 15000, `Screenshot ${label}`);
+  try {
+    await withTimeout(() => miniProgram.screenshot({ path: file }), 15000, `Screenshot ${label}`);
+  } catch (err) {
+    // 截图挂起而其他命令正常 = 常见于长命实例的截图子系统卡死，重启实例是唯一可靠处置
+    throw new Error(`Screenshot ${label} failed: ${err.message}.`
+      + ' IDE 实例的截图子系统可能已卡死（旧实例常见），重跑 scripts/wechat-devtools-session.sh 清理重启后再试。');
+  }
   const item = {
     label,
     route: page.path,
