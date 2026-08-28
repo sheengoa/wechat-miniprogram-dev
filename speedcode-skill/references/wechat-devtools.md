@@ -95,3 +95,54 @@ Use `--config` for app-specific selectors and flows. Use `--eval-file` only when
 ## 推荐的一键验证脚本骨架
 
 重启会话（触发编译）→ 等 IDE On → `cli open` → `cli auto` 保活 → 探针等 `currentPage` → 跑驱动 → 分级关闭。完整可运行示例见 drink-ordering-fresh 项目验证脚本（/tmp/auto-verify.sh + /tmp/vqa-drive.js 模式：清理→启动→open→auto→探针→隔离→驱动→分级关闭）。
+
+---
+
+# 自动化会话守则（Linux/AppImage 实战沉淀，2026-08 A 验证）
+
+以下为真实项目验证中踩坑后的稳定链路。每一环节都有时间预算，超时进下一级，**禁止无限等待**。
+
+## 稳定链路（全自动验证的前提）
+
+1. **清理**：杀干净所有 DevTools 进程 + `rm -f ~/.config/wechat-devtools/Default/.ide ~/.config/wechat-devtools/Default/.ide-status`（强杀残留的陈旧端口文件会让新实例去"连接已存在实例"，等一个死端口直到超时）
+2. **单实例启动**：`nohup <AppImage> --appimage-extract-and-run --disable-gpu --disable-software-rasterizer &`（Linux 下 Skyline 模拟器后端常起不来 → 黑屏，关 GPU 绕开）
+3. **触发编译**：`cli open --project <path>`——**注意 `cli auto` 不会触发编译**，模拟器不渲染时自动化的表现是"WS 连接成功但一切命令挂起"
+4. **挂自动化（保活）**：`sleep infinity | nohup cli auto --project <path> --auto-port 29431 &`——`cli auto` 退出后自动化会话随即失效；stdin 供活可延长，但会话仍可能数分钟后变聋，**每轮验证前先探针**
+5. **就绪探针**：connect → `currentPage()` 应答 `pages/...` 才算就绪；"连接成功但命令超时" = 模拟器未渲染，回到第 3 步
+6. **跑驱动**：驱动开头必须清 storage + 重新播种演示数据（测试隔离，防历史状态污染断言）
+
+## 已踩坑速查表
+
+| 症状 | 根因 | 处置 |
+|---|---|---|
+| checkVersion 崩溃（cmpVersion split undefined） | project.config.json `libVersion: "latest"` | 写具体版本号（如 3.12.1） |
+| 新实例启动后 IDE 永远不就绪（wait IDE port timeout） | 强杀后残留 `.ide` / `.ide-status` | 启动前 rm 这两个文件 |
+| IDE server 与自动化端口分散在不同实例 | 多实例并存 | 启动前确认单实例，全杀再起 |
+| 反复"编译 game.json 未找到" + 模拟器黑屏 | AppID 是**小游戏**类型（IDE 无视 compileType） | mp.weixin.qq.com 确认账号类型；小游戏 AppID 不能当小程序用，需重注册 |
+| 模拟器启动失败 skyline-client-server connect 111 | Linux AppImage 的 Skyline 后端起不来 | 启动加 `--disable-gpu --disable-software-rasterizer`；app.json 加 `"renderer": "webview"` |
+| 改代码不进模拟器 | 新项目默认无热重载 | setting 加 `compileHotReLoad: true`；改完用 `cli open` 重开会话 |
+| connect 成功但所有命令超时 | 模拟器未编译/未渲染（不是连接问题） | `cli open` 触发编译，探针通过后再跑驱动 |
+| 自动化会话几分钟后变聋 | 会话生命周期不稳定 | 每轮验证前探针；聋了重走 3-5 步 |
+| pkill 误杀自己的 shell | `-f` 模式匹配到调用者自身命令行 | 杀进程逻辑放进脚本文件执行；或模式用 `[-]` 方括号写法 |
+
+## 关闭与超时兜底（硬性要求）
+
+实际观测：DevTools 的关闭/退出可能卡住数分钟。**每个环节必须设时间预算，超时进下一级策略**，并在汇报中声明走了哪级兜底：
+
+| 环节 | L1 优雅 | L2 降级 | L3 强制 | 时间预算 |
+|---|---|---|---|---|
+| 自动化关闭 | `mp.close()` | `mp.disconnect()`（只断连不关 IDE） | 不管它，下次重开 | 5s |
+| 会话探测 | connect + currentPage | 跳过本轮驱动并声明 | 重走启动链路 | 单次 20-25s，总预算 90s |
+| IDE 进程退出 | 精确模式 pkill | `kill -9` 按 pid | rm 端口文件后重启 | 5s + 3s |
+| 驱动整体 | 正常跑完 | 输出已完成项 + 失败清单 | 非零退出码 | 单次 ≤ 5min |
+
+- 所有探针/等待循环必须带**总预算 deadline**，禁止无限 until；
+- `nohup` + 管道保活的进程要脱离调用方进程组（setsid/disown），避免拖住执行器；
+- L2/L3 兜底触发时，验证报告必须如实声明。
+
+## 驱动脚本要点
+
+- `mp.reLaunch / navigateTo / switchTab` **返回值就是 Page 对象**，不要再套一层 `mp.currentPage()`
+- WXSS 兼容性：`inset` 简写在模拟器内核可能不支持（表现为遮罩不可见、热区扩展失效）→ 显式写 `top/right/bottom/left`
+- `mp.screenshot({ path })` 截的是模拟器视口（不含 IDE 外壳）
+- 断言前清 storage 播种；断言金额/状态时不得假设上轮残留
