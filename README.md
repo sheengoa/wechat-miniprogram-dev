@@ -24,7 +24,7 @@
 npx skills add <远端仓库地址> -g --full-depth --skill wechat-miniprogram-dev --skill speedcode-skill
 ```
 
-（推远端前本地验证：`npx skills add /home/ao/project/skill --list --full-depth`。
+（推远端前本地验证：`npx skills add <本仓库路径> --list --full-depth`。
 `--full-depth` 必需：仓库根已有 SKILL.md 时，浅层扫描只识别 `wechat-miniprogram-dev`，
 会遮蔽嵌套的 `speedcode-skill/`，加该参数才能同时发现两者。）
 
@@ -57,6 +57,6 @@ npx skills add <远端仓库地址> -g --full-depth --skill wechat-miniprogram-d
 
 ## 验证声明
 
-本套件交付时已通过静态校验：两个 SKILL.md frontmatter 均通过 quick_validate，主脚本通过 `node --check`。
+本套件交付时已通过静态校验：两个 SKILL.md frontmatter 均通过 quick_validate，主脚本通过 `node --check`。本地已用 `--list --full-depth` 验证两个 skill 均可被识别；`npx skills add <远端仓库> -g --full-depth` 的真实安装待推远端后复验。
 
 设计文档第 10 节的 **A（实战全流程验证）与 B（photography-booking 回归验证）尚未执行**——两者需用户在环（真实项目 idea、逐门禁确认、真机/AppID 依赖），应在独立工作会话进行，产出修正以增量提交回本仓库。A/B 验证结果发布前回填至此。

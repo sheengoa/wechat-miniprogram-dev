@@ -17,7 +17,7 @@ Vue3 + Vite 工程：源码在 `src/`（`App.vue`、`main.js`、`manifest.json`�
 
 - **DevTools（和 ⑥ 的 speedcode）打开的是产物目录，不是 `src/`**。日常开发验证直接打开 `dist/dev/mp-weixin`（uni 编译时会在产物里生成自己的 `project.config.json`）；项目根的 `project.config.json` 的 `miniprogramRoot` 指向 `dist/build/mp-weixin/`（industry-showroom 即如此），对应发布验证。
 - `src/pages.json`、`src/manifest.json` 与静态资源的改动同样要经编译才进产物——原生"改 app.json 保存即生效"的直觉在这里不成立。
-- **同版本策略**：所有 `@dcloudio/*` 依赖（dependencies 与 devDependencies 合起来看）锁同一版本号，混版本会编译错乱。industry-showroom 全族钉在 `3.0.0-5010520260709002`。新增 `@dcloudio/*` 依赖时照抄族内现有版本号（不要用 `^` 浮动）；升级时全族一起升，升完立刻跑一次 `npm run build:mp-weixin` 确认可编译。
+- **同版本策略**：所有 `@dcloudio/*` 依赖（dependencies 与 devDependencies 合起来看）锁同一版本号，混版本会编译错乱。industry-showroom 全族钉在 `3.0.0-5010520260709002`。新增 `@dcloudio/*` 依赖时照抄族内现有版本号（不要用 `^` 浮动）；升级时全族一起升，升完立刻跑一次 `npm run build:mp-weixin` 确认可编译（例外：`@dcloudio/types` 为类型包，跟随 `^3.4.x`，不参与编译版本族）。
 - `dev:h5` / `build:h5` 出 H5 同构产物（选 uni-app 的常见理由），但 ⑥ 的真渲染验证仍只针对 mp-weixin 产物；H5 差异用条件编译隔离，不混进微信端逻辑。
 
 ## 条件编译
