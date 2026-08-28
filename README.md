@@ -28,16 +28,16 @@
 
 ### 安装
 
-方式一：skills CLI（推荐，需已推送 GitHub）
+方式一：skills CLI（推荐）
 
 ```bash
-npx skills add <你的GitHub用户名>/wechat-miniprogram-dev -g --skill wechat-miniprogram-dev
+npx skills add sheengoa/wechat-miniprogram-dev -g --skill wechat-miniprogram-dev
 ```
 
 方式二：手动安装（克隆到全局 skills 目录，或项目内 `.agents/skills/`）
 
 ```bash
-git clone https://github.com/<你的GitHub用户名>/wechat-miniprogram-dev.git ~/.agents/skills/wechat-miniprogram-dev
+git clone https://github.com/sheengoa/wechat-miniprogram-dev.git ~/.agents/skills/wechat-miniprogram-dev
 ```
 
 > 安装后无需任何配置。首次在某个项目使用时，agent 会自动创建 `docs/miniapp/` 状态目录并引导后续步骤。
@@ -274,16 +274,16 @@ What sets it apart from "generate code and call it done" templates:
 
 ### Quick start
 
-Install (option 1 — skills CLI, after the repo is on GitHub):
+Install (option 1 — skills CLI, recommended):
 
 ```bash
-npx skills add <your-github-username>/wechat-miniprogram-dev -g --skill wechat-miniprogram-dev
+npx skills add sheengoa/wechat-miniprogram-dev -g --skill wechat-miniprogram-dev
 ```
 
 Install (option 2 — manual, into the global skills dir or per-project `.agents/skills/`):
 
 ```bash
-git clone https://github.com/<your-github-username>/wechat-miniprogram-dev.git ~/.agents/skills/wechat-miniprogram-dev
+git clone https://github.com/sheengoa/wechat-miniprogram-dev.git ~/.agents/skills/wechat-miniprogram-dev
 ```
 
 > No configuration needed after install. On first use in a project, the agent creates the `docs/miniapp/` state directory and guides the rest.
