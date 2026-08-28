@@ -94,7 +94,7 @@
 
 ## speedcode 调用
 
-- 命令与 config 模板见 speedcode-skill/SKILL.md；逐页截图 + summary.json。
+- 命令与 config 模板见 speedcode-skill/SKILL.md（其中脚本路径按 speedcode 实际安装/所在目录解析）；逐页截图 + summary.json。
 - 失败排查见 speedcode-skill/references/wechat-devtools.md（服务端口、路由、空态、inspector 卡住）。
 - 截图必须逐张打开人工检查，只批量生成不看内容不算验证；summary.json 只做覆盖清单核对，不作为通过依据。
 - 有参考稿时：同尺寸并排对照，逐项核对结构、信息层级、比例、字号、间距、图标、色彩、状态与功能，不得仅凭记忆或主观感觉判定相似；不得省略、合并或改造原方案中的核心区域。

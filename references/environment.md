@@ -37,11 +37,11 @@
 检查项目根（或 `miniprogramRoot` 指向的根）存在 `project.config.json` 且 appid 非空：
 
 ```bash
-python3 -c "import json;c=json.load(open('project.config.json'));print(c.get('appid','<空>'))"
+python3 -c "import json;c=json.load(open('project.config.json'));print(c.get('appid') or '<空>')"
 ```
 
 - 输出 `wx` 开头的真实 AppID → 通过，回填 state.md。
-- 输出 `<空>`、`touristappid` 或文件不存在 → 按"场景 ②"处置。
+- 输出 `<空>`、`touristappid`，或文件不存在（命令报错）→ 按"场景 ②"处置。
 - 同时确认 `miniprogramRoot`：原生栈通常为 `miniprogram/` 或不写；uni-app 栈为编译产物目录（如 `dist/build/mp-weixin/`，以 ② 阶段选型档案为准）。
 
 ### 2. DevTools CLI 发现已服务端口检查

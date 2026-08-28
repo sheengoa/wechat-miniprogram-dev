@@ -21,6 +21,8 @@ Rendered UI is the contract. Do not approve visual or interaction work from code
 
 ## WeChat Flow
 
+Paths below are relative to the suite repository root. If this skill is installed standalone, substitute the actual path under its installed directory.
+
 Prepare automator:
 
 ```bash
