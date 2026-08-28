@@ -46,7 +46,7 @@ python3 -c "import json;c=json.load(open('project.config.json'));print(c.get('ap
 
 ### 2. DevTools CLI 发现已服务端口检查
 
-引用 `speedcode-skill/references/wechat-devtools.md` 的命令（路径随安装方式不同，以该文件为准）：
+引用 `references/wechat-devtools.md` 的命令（路径随安装方式不同，以该文件为准）：
 
 ```bash
 nohup /home/ao/.local/bin/wechat-devtools.AppImage --appimage-extract-and-run >/tmp/wechat-devtools.log 2>&1 &

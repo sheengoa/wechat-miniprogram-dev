@@ -1,5 +1,7 @@
 # 微信小程序全流程开发 skill 设计文档
 
+> **注意**：本文档为历史设计记录。speedcode-skill 已合并入主 SKILL.md，文中 `speedcode-skill/` 路径已过时，以当前 `SKILL.md` 和 `scripts/` 目录为准。
+
 日期：2026-08-28
 状态：已与用户逐节确认
 仓库：`/home/ao/project/skill`（本仓库）

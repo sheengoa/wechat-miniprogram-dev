@@ -29,8 +29,8 @@ If automation cannot connect, enable the service port or close stale DevTools in
 ## Commands
 
 ```bash
-./speedcode-skill/scripts/ensure-wechat-automator.sh
-node ./speedcode-skill/scripts/wechat-visual-qa.js \
+./scripts/ensure-wechat-automator.sh
+node ./scripts/wechat-visual-qa.js \
   --project /path/to/wechat-project \
   --route /pages/index/index \
   --out-dir /tmp/wechat-vqa
@@ -104,6 +104,8 @@ Use `--config` for app-specific selectors and flows. Use `--eval-file` only when
 
 ## 稳定链路（全自动验证的前提）
 
+> **一键脚本：`scripts/wechat-devtools-session.sh <项目路径>`** 实现下述 1-5 步（含多级超时与环境变量覆盖），就绪后输出 `SESSION READY` 再跑项目自己的验证驱动。
+
 1. **清理**：杀干净所有 DevTools 进程 + `rm -f ~/.config/wechat-devtools/Default/.ide ~/.config/wechat-devtools/Default/.ide-status`（强杀残留的陈旧端口文件会让新实例去"连接已存在实例"，等一个死端口直到超时）
 2. **单实例启动**：`nohup <AppImage> --appimage-extract-and-run --disable-gpu --disable-software-rasterizer &`（Linux 下 Skyline 模拟器后端常起不来 → 黑屏，关 GPU 绕开）
 3. **触发编译**：`cli open --project <path>`——**注意 `cli auto` 不会触发编译**，模拟器不渲染时自动化的表现是"WS 连接成功但一切命令挂起"
@@ -124,6 +126,12 @@ Use `--config` for app-specific selectors and flows. Use `--eval-file` only when
 | connect 成功但所有命令超时 | 模拟器未编译/未渲染（不是连接问题） | `cli open` 触发编译，探针通过后再跑驱动 |
 | 自动化会话几分钟后变聋 | 会话生命周期不稳定 | 每轮验证前探针；聋了重走 3-5 步 |
 | pkill 误杀自己的 shell | `-f` 模式匹配到调用者自身命令行 | 杀进程逻辑放进脚本文件执行；或模式用 `[-]` 方括号写法 |
+| AppImage 无法启动（FUSE 错误） | Linux 缺少 FUSE 库或 AppImage 权限不足 | `chmod +x` AppImage；安装 `libfuse2`；或用 `--appimage-extract-and-run` |
+| 端口 29431 被占用 | 其他程序或僵尸进程占了端口 | `ss -tlnp \| grep 29431` 找 pid → kill → 重试；或换端口 `AUTO_PORT=29432` |
+| Node.js 版本不兼容 | automator 需要 Node >= 14 | `node -v` 检查；升级 Node.js |
+| npm install 失败（automator 安装） | 网络问题或 npm 缓存损坏 | `npm cache clean --force` → 重试；或手动 `cd /tmp/wechat-devtools-automator && npm install miniprogram-automator` |
+| 截图全白/全黑 | 模拟器未渲染完成就截图 | 增加 `--wait` 时间；确认探针已返回页面路径再截图 |
+| CLI 报 "IDE may already started" | 陈旧 .ide 文件指向已死进程 | 启动前 `rm -f ~/.config/wechat-devtools/Default/.ide .ide-status` |
 
 ## 关闭与超时兜底（硬性要求）
 

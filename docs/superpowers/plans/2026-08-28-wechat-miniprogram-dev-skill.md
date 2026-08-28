@@ -1,5 +1,7 @@
 # wechat-miniprogram-dev skill 实施计划
 
+> **注意**：本文档为历史实施计划。speedcode-skill 已合并入主 SKILL.md，文中 `speedcode-skill/` 路径已过时，以当前 `SKILL.md` 和 `scripts/` 目录为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在 `/home/ao/project/skill` 构建微信小程序全流程开发 skill `wechat-miniprogram-dev`（单主 skill + 8 个分阶段 references + speedcode 微信精简版），通过静态校验并具备开源发布条件。

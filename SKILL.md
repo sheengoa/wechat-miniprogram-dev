@@ -8,7 +8,7 @@ description: Use when developing WeChat mini programs end-to-end — requirement
 从一句话需求到发布上线的完整流程。三条核心纪律：
 
 1. **门禁不过不放行**——每个阶段有明确过门条件，未过不得进入下一阶段。
-2. **渲染是契约**——一切 UI/交互结论以真实渲染截图为准，代码检查不能替代。
+2. **渲染是契约**——一切 UI/交互结论以真实渲染截图为准，代码检查不能替代。Rendered UI is the contract. Do not approve visual or interaction work from code inspection alone when a developer-tool path exists.
 3. **站在用户角度验证**——每处设计要合理可用、风格统一；对照设计规范基线检查，杜绝东拼西凑和来回修改导致的风格漂移。
 
 ## 流程总览
@@ -26,11 +26,11 @@ description: Use when developing WeChat mini programs end-to-end — requirement
 | 已有项目继续开发 | 先读 `docs/miniapp/state.md` 恢复进度与门禁状态，从上次阶段继续 |
 | 小改动 / 修 bug / 单页调整 | 快捷路径：直达 ⑤⑥（改完必须过 ⑥ 验证） |
 | 只发布 / 提审 | 快捷路径：直达 ⑦ 检查清单 |
-| 只做视觉检查 / 截图 | 直接使用 `speedcode-skill/`（见该目录 SKILL.md） |
+| 只做视觉检查 / 截图 | 直接调用 `scripts/` 下的截图与视觉检查脚本（见本文件"真机验证自动化"节） |
 
 ## 状态持久化（docs/miniapp/）
 
-在目标小程序项目根目录维护：
+在目标小程序项目根目录维护。**首次进入时若目录或文件不存在，agent 应主动创建**（mkdir -p + 写入模板）。
 
 `docs/miniapp/state.md` 模板：
 
@@ -58,7 +58,7 @@ description: Use when developing WeChat mini programs end-to-end — requirement
 | ③ UI设计确认 | 按需出线框/低保真/高保真方案；**产出设计规范基线**（色彩/字号/间距/组件清单及状态） | 用户确认方案与基线 | references/design.md |
 | ④ 环境准备 | 检查 AppID、DevTools、CLI 服务端口；注册/备案等敏感操作引导用户在官方平台完成 | AppID 就绪、工具可用 | references/environment.md |
 | ⑤ 开发实现 | 按技术栈档案选择开发规范实现；**必须在 ③ 基线上演进，复用组件与既有样式** | 每个功能块完成即进 ⑥ | references/dev-native.md 或 references/dev-uniapp.md |
-| ⑥ 真实渲染验证 | 调 speedcode 逐页逐流程逐尺寸截图检查；用户视角走查；风格一致性对照基线；零容忍 | 验收报告结论为"全部检查通过" | references/verification.md + speedcode-skill/ |
+| ⑥ 真实渲染验证 | 用 `scripts/wechat-visual-qa.js` 逐页逐流程逐尺寸截图检查；用户视角走查；风格一致性对照基线；零容忍 | 验收报告结论为"全部检查通过" | references/verification.md |
 | ⑦ 发布上线 | 上传前检查清单→上传体验版→提审材料；**上传/提审/发布每次单独请求用户授权** | 检查清单通过 + 用户授权 | references/release.md |
 | ⑧ 迭代更新 | 已上线版本变更流程；版本记录写入 decisions.md | 体验版先行验证通过 | references/release.md |
 
@@ -69,5 +69,83 @@ description: Use when developing WeChat mini programs end-to-end — requirement
 ## 安全底线
 
 - 上传、提审、发布是对外不可逆动作，每次都必须单独获得用户明确授权。
-- speedcode 不可用（无 DevTools/服务端口未开）时，允许只做静态检查，但必须向用户声明："本次未经真实渲染验证，不构成验收通过"。
+- 自动化脚本不可用（无 DevTools/服务端口未开）时，允许只做静态检查，但必须向用户声明："本次未经真实渲染验证，不构成验收通过"。
 - AppSecret、密钥等敏感信息不得写入 docs/miniapp/ 或任何 skill 产出文件。
+
+## 真机验证自动化
+
+本 skill 自包含微信小程序真机验证能力。仅覆盖微信小程序，其他运行时不在范围。
+
+**依赖链**：`scripts/wechat-visual-qa.js` 依赖 `miniprogram-automator` npm 包。首次使用时运行 `bash scripts/ensure-wechat-automator.sh`，它会将 automator 安装到 `/tmp/wechat-devtools-automator/node_modules/`。无需全局安装。
+
+**执行方式**：agent 通过 bash 工具直接运行以下脚本，不需要用户手动操作。脚本会自动检测 DevTools 是否已在运行——已运行则复用（跳过启动），未运行则清理后启动。需要重新编译时由 `cli open` 触发，无需关闭重启。
+
+### 快速开始
+
+准备 automator：
+
+```bash
+bash scripts/ensure-wechat-automator.sh
+```
+
+启动自动化会话（清理旧实例 → 单实例启动 → 编译 → 探针就绪）：
+
+```bash
+bash scripts/wechat-devtools-session.sh /path/to/wechat-project
+```
+
+截取页面：
+
+```bash
+node scripts/wechat-visual-qa.js \
+  --project /path/to/wechat-project \
+  --route /pages/index/index \
+  --out-dir /tmp/speedcode-vqa
+```
+
+Selector 和 page-data 检查默认 3000ms 超时。仅截图可加 `--no-selector-inspection --no-page-data`。复杂页面可用 `--inspection-timeout <ms>`。
+
+### 配置文件（flows）
+
+```json
+{
+  "selectors": [".page-topbar", ".page-title", ".primary", ".composer"],
+  "flows": {
+    "full": ["/pages/index/index", "/pages/report/report"],
+    "ai": {
+      "welcomeRoute": "/pages/welcome/welcome",
+      "route": "/pages/ai/ai",
+      "inputSelector": "textarea",
+      "sendSelector": ".composer button",
+      "privacyAgreeSelector": ".privacy-actions button:last-child"
+    }
+  }
+}
+```
+
+运行配置 flow：
+
+```bash
+node scripts/wechat-visual-qa.js \
+  --project /path/to/wechat-project \
+  --config /path/to/visual-qa.json \
+  --flow full \
+  --out-dir /tmp/speedcode-vqa-full
+```
+
+运行 AI/input flow：
+
+```bash
+node scripts/wechat-visual-qa.js \
+  --project /path/to/wechat-project \
+  --config /path/to/visual-qa.json \
+  --flow ai \
+  --ai-question "用一句话解释这个页面" \
+  --out-dir /tmp/speedcode-vqa-ai
+```
+
+### 视觉 QA 与报告标准
+
+详细检查清单、报告模板与失败排查见 `references/verification.md`（硬性检查清单、报告标准节）和 `references/wechat-devtools.md`（服务端口、路由、空态、inspector 卡住等）。
+
+**执行者**：agent 通过 bash 工具直接运行上述脚本，截图产物输出到 `--out-dir` 指定目录。逐张打开截图文件（Read 工具读取图片）进行人工级视觉检查，不可只看 summary.json。

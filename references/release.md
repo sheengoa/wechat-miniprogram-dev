@@ -22,7 +22,7 @@
 
 ## 上传与提审（命令以官方文档为准，附官方链接）
 
-CLI 二进制的发现与启动、服务端口检查沿用 ④ 环境清单的结论，**CLI 发现方式见 `speedcode-skill/references/wechat-devtools.md`**；服务端口未开启时 CLI 上传不可用，先按 ④ 处置。以下只给命令形态，**子命令与参数以官方文档为准**。
+CLI 二进制的发现与启动、服务端口检查沿用 ④ 环境清单的结论，**CLI 发现方式见 `references/wechat-devtools.md`**；服务端口未开启时 CLI 上传不可用，先按 ④ 处置。以下只给命令形态，**子命令与参数以官方文档为准**。
 
 DevTools CLI 与 miniprogram-ci 二选一即可完成上传 / 生成体验版。
 
