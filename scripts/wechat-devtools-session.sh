@@ -45,15 +45,12 @@ find_appimage(){
 
 APPIMG=$(find_appimage) || { log "未找到微信开发者工具 AppImage，设 WECHAT_DEVTOOLS_APPIMAGE 环境变量指向它"; exit 1; }
 
-# 自动清理或复用：检测 DevTools 是否已在运行，是则复用，否则清理后启动
+# 清理所有残留 DevTools 实例（不信任 .ide-status，旧实例可能登录过期或端口冲突）
 cleanup(){
-  st=$(cat ~/.config/wechat-devtools/Default/.ide-status 2>/dev/null)
-  if [ "$st" = "On" ]; then
-    log "DevTools 已在运行，复用已有会话（需要重新编译时由 cli open 触发）"
-    return 0
-  fi
-  # 未运行：清理残留进程和陈旧端口文件
-  kill_force 'wechat[-]devtools'
+  # 直接 kill -9 所有相关进程，不等优雅退出
+  pkill -9 -f 'wechat[-]devtools' 2>/dev/null
+  pkill -9 -f 'wechat-devtools-cli' 2>/dev/null
+  sleep 2
   rm -f ~/.config/wechat-devtools/Default/.ide ~/.config/wechat-devtools/Default/.ide-status
 }
 
@@ -122,17 +119,15 @@ const automator = require('$ap')
 ### 主流程（整体预算保护）
 SECONDS_TOTAL=0
 MAIN_DEADLINE=$BUDGET_TOTAL
-IDE_RUNNING=0
 
-log "检测 DevTools 状态"
+# 检测 DevTools 是否已在运行，已运行则复用，否则清理后启动
 st=$(cat ~/.config/wechat-devtools/Default/.ide-status 2>/dev/null)
 if [ "$st" = "On" ]; then
-  IDE_RUNNING=1
   log "DevTools 已在运行（端口=$(cat ~/.config/wechat-devtools/Default/.ide 2>/dev/null)），复用"
 else
-  log "L1 清理旧实例与陈旧端口文件"
+  log "清理残留并启动 IDE"
   cleanup
-  log "L1 启动 IDE（--disable-gpu 绕开 Linux Skyline 后端故障）"
+  log "启动 IDE（--disable-gpu 绕开 Linux Skyline 后端故障）"
   nohup "$APPIMG" --appimage-extract-and-run --disable-gpu --disable-software-rasterizer >/tmp/wechat-devtools.log 2>&1 &
   while [ $SECONDS_TOTAL -lt $MAIN_DEADLINE ]; do
     sleep 4; SECONDS_TOTAL=$((SECONDS_TOTAL+4))
@@ -141,7 +136,7 @@ else
   done
   if [ "$st" != "On" ]; then
     log "L2: IDE 未就绪，尝试加 --no-sandbox 重启"
-    kill_force 'wechat[-]devtools'
+    kill_force 'wechat[-]devtools[.]AppImage'
     nohup "$APPIMG" --appimage-extract-and-run --disable-gpu --no-sandbox >/tmp/wechat-devtools.log 2>&1 &
     SECONDS_TOTAL=0
     while [ $SECONDS_TOTAL -lt 60 ]; do
@@ -176,15 +171,16 @@ for attempt in $(seq 1 $OPEN_RETRY); do
 done
 [ "$OPEN_OK" = 0 ] && log "L2: cli open 多次未见成功标记，靠探针裁决"
 
+# 重新读取 IDE 端口（cli open 可能启动了新实例导致端口变化）
+IDE_PORT=$(cat ~/.config/wechat-devtools/Default/.ide 2>/dev/null)
+log "当前 IDE 端口: $IDE_PORT"
+
 # L1: cli auto 挂自动化，端口未绑定时杀残留重试
 log "cli auto 挂自动化（stdin 保活，setsid 脱离调用方进程组）"
 # 先杀残留 auto 进程，避免端口冲突
 kill_force 'wechat-devtools-cli.*auto'
-# 检查 auto 日志是否有登录错误
-if grep -q '需要重新登录' /tmp/wdt-auto.log 2>/dev/null; then
-  log "L3: DevTools 需要重新登录（code 10），请在 GUI 中登录后重试"
-  exit 1
-fi
+# 清除旧 auto log，避免误报上次的登录错误
+rm -f /tmp/wdt-auto.log
 BOUND=0
 for attempt in 1 2; do
   setsid bash -c "sleep infinity | exec '$CLI' auto --project '$PROJ' --auto-port '$AUTO_PORT' >/tmp/wdt-auto.log 2>&1" >/dev/null 2>&1 &
