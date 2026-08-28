@@ -122,9 +122,11 @@ SECONDS_TOTAL=0
 MAIN_DEADLINE=$BUDGET_TOTAL
 
 # 检测 DevTools 是否已在运行，已运行则复用，否则清理后启动
+# 复用前验证端口确实在监听：陈旧的 On 文件会让后续 cli 全部打到死端口（M2 坑）
 st=$(cat ~/.config/wechat-devtools/Default/.ide-status 2>/dev/null)
-if [ "$st" = "On" ]; then
-  log "DevTools 已在运行（端口=$(cat ~/.config/wechat-devtools/Default/.ide 2>/dev/null)），复用"
+IDE_PORT=$(cat ~/.config/wechat-devtools/Default/.ide 2>/dev/null)
+if [ "$st" = "On" ] && [ -n "$IDE_PORT" ] && ss -tln 2>/dev/null | grep -q ":$IDE_PORT "; then
+  log "DevTools 已在运行（端口=$IDE_PORT，端口监听已验证），复用"
 else
   log "清理残留并启动 IDE"
   cleanup
