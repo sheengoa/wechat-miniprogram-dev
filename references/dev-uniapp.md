@@ -1,0 +1,53 @@
+# uni-app 开发规范（编译到微信小程序）
+
+本文件是主 SKILL.md ⑤ 开发实现阶段的详细指引之一，仅在技术栈档案 `stack: uniapp` 时生效。动手前先确认 `docs/miniapp/state.md` 的技术栈档案与 `docs/miniapp/design-baseline.md`（③ 产出）已就绪，实现全程在基线上演进。
+
+## 项目形态
+
+Vue3 + Vite 工程：源码在 `src/`（`App.vue`、`main.js`、`manifest.json`、`pages.json`、`pages/`、`components/`、`static/`、`uni.scss`），**编译产物才是小程序**。`pages.json` 接管原生 `app.json` 的大部分职责（页面注册、tabBar、subPackages、globalStyle），`manifest.json` 的 `mp-weixin` 节接管 appid 等应用级配置。
+
+两条编译命令与产物目录（与技术栈档案"验证产物目录"字段一致，见 references/selection.md）：
+
+| 命令 | 用途 | 产物目录 |
+|---|---|---|
+| `npm run dev:mp-weixin` | 日常开发（watch，改完自动重编） | `dist/dev/mp-weixin` |
+| `npm run build:mp-weixin` | 发布前产物 | `dist/build/mp-weixin` |
+
+约定：
+
+- **DevTools（和 ⑥ 的 speedcode）打开的是产物目录，不是 `src/`**。日常开发验证直接打开 `dist/dev/mp-weixin`（uni 编译时会在产物里生成自己的 `project.config.json`）；项目根的 `project.config.json` 的 `miniprogramRoot` 指向 `dist/build/mp-weixin/`（industry-showroom 即如此），对应发布验证。
+- `src/pages.json`、`src/manifest.json` 与静态资源的改动同样要经编译才进产物——原生"改 app.json 保存即生效"的直觉在这里不成立。
+- **同版本策略**：所有 `@dcloudio/*` 依赖（dependencies 与 devDependencies 合起来看）锁同一版本号，混版本会编译错乱。industry-showroom 全族钉在 `3.0.0-5010520260709002`。新增 `@dcloudio/*` 依赖时照抄族内现有版本号（不要用 `^` 浮动）；升级时全族一起升，升完立刻跑一次 `npm run build:mp-weixin` 确认可编译。
+- `dev:h5` / `build:h5` 出 H5 同构产物（选 uni-app 的常见理由），但 ⑥ 的真渲染验证仍只针对 mp-weixin 产物；H5 差异用条件编译隔离，不混进微信端逻辑。
+
+## 条件编译
+
+平台差异用条件编译包裹，编译期裁掉，不留给运行时判断：
+
+- js / css 用 `// #ifdef MP-WEIXIN` ... `// #endif`；模板用 `<!-- #ifdef MP-WEIXIN -->` ... `<!-- #endif -->`；反向排除用 `#ifndef MP-WEIXIN`。
+- H5 与小程序的行为差异集中收在条件编译块里，不要把运行时平台判断散落各处——编译期能裁的就在编译期裁。
+- industry-showroom 的两个高频样本：模板里 `open-type="contact"`（微信客服按钮）包 `#ifdef MP-WEIXIN`、非微信端给 fallback 按钮；js 里胶囊避让用的 `wx.getWindowInfo()` / `wx.getMenuButtonBoundingClientRect()` 包 `#ifdef MP-WEIXIN`。
+
+## 与原生的差异坑
+
+- 组件标签用 uni-app 内置组件映射（`view`/`text`/`image`/`scroll-view` 等），不要在 `.vue` 里写 wxml 独有写法。原生组件（canvas / live-player / map 等）在 uni-app 的支持面与行为差异先查官方文档确认，确认不支持或行为不符就换方案——这正是 selection.md 把"重交互/游戏化页面"判给原生的原因，编译层踩坑返工代价高。
+- API 规则一句话：**跨端语义找 `uni.*`，微信专属进条件编译用 `wx.*`**。业务请求统一 `uni.request`（不存在"用 wx.request 还是 uni.request"的选择题）；`wx.showShareMenu`、`wx.cloud` 等微信专属 API 放进 `#ifdef MP-WEIXIN` 块原样调用，不裸写在共享代码里。
+- 样式单位 rpx 直接可用；页面隔离与 `onUnload`/`onHide` 清理定时器、监听的要求同原生（design.md 的 UI 适配硬规则对 uni-app 栈同样生效：胶囊避让、安全区等经条件编译取微信专属 API 获取）。
+
+## 云开发（backend=cloudbase 时）
+
+技术栈档案 `backend: custom` 时跳过本节。`cloudfunctions/` 仍在项目根、与 `src/` 平级：函数目录结构、"上传并部署：云端安装依赖"、`cloud.getWXContext().OPENID` 身份纪律与原生完全一致，照 references/dev-native.md 的"云开发"节执行（该节纪律与前端栈无关）。前端侧：`wx.cloud.init` 与 `cloud.callFunction` 收进 `#ifdef MP-WEIXIN` 块（industry-showroom 的 `src/services/lead-service.js` 即此模式）。
+
+## 实现纪律
+
+- 严格遵守 `docs/miniapp/design-baseline.md`：实现前先读 **色彩、字号阶梯、间距体系、组件清单及状态、图标风格与来源约定** 五个字段，复用既有组件类与样式变量，不重画。基线的色彩值与间距档位落进 `src/uni.scss` 变量、页面引用变量，不散落硬编码。实现中出现基线之外的样式冲动（如想新画一个按钮样式）→ 先对照"组件清单及状态"找既有组件；确有理由需新值 → 按 design.md 的改基线流程停下向用户提出，不先斩后奏、不悄悄绕开。
+- 静态资源（图标/图片）放 `src/static/`，先落盘再引用，杜绝悬空路径——部分悬空引用编译期不报错，拖到 ⑥ 截图才发现就是整块返工。
+- 新增页面先注册进 `src/pages.json`（`pages` 或 `subPackages`）再编译，注册后同步回填 `docs/miniapp/state.md` 的 `pages` 字段，两处保持一致。
+- 每个 `input`/`textarea` 有对应 `data` 绑定与校验（必填、格式如手机号 `^1\d{10}$`）；弹层有开启/关闭两条路径与遮罩拦截，不允许"点了没反应"。
+- 测试环节（单元/冒烟）是否让位给测试类 skill，按 references/coexist.md 的"⑤ 测试"节结论执行：环境里有 TDD / 单元测试类 skill 就让位给它们覆盖逻辑层（`src/services/`、`src/utils/` 等纯逻辑模块）的用例先行与回归，页面真渲染表现仍归 ⑥ 把关；没有就用内置冒烟 + 手测清单，不为补测试阻塞功能交付。写了再多单元测试也不替代 ⑥。
+
+## 验证衔接
+
+- ⑥ 阶段的 `speedcode --project` 指向 dist 产物目录：日常开发验证 `dist/dev/mp-weixin`，发布前验证 `dist/build/mp-weixin`（与技术栈档案"验证产物目录"字段一致）。
+- **铁律：`src/` 改动（`.vue`、`pages.json`、`manifest.json`、`uni.scss`、`static/` 资源）后必须重新编译再验证**——watch 进程要等它编译完，发布验证先跑 `npm run build:mp-weixin`。产物目录里没有的改动等于不存在的改动，⑥ 截图看到的永远是产物而非源码。
+- 功能块完成 → 立即按 references/verification.md 走 ⑥，不要攒到最后；uni-app 多出的编译步骤不是推迟验证的理由，反而是最容易"以为改了其实没编"的栈。
