@@ -28,6 +28,8 @@ description: Use when developing WeChat mini programs end-to-end — requirement
 | 只发布 / 提审 | 快捷路径：直达 ⑦ 检查清单 |
 | 只做视觉检查 / 截图 | 直接调用 `scripts/` 下的截图与视觉检查脚本（见本文件"真机验证自动化"节） |
 
+**已有项目首次使用本 skill**（`docs/miniapp/` 不存在）：主动创建 `state.md`，当前阶段记"快捷路径接入（基线缺失）"，再按上表路由。基线缺失时按 ⑤ 指引的例外规则执行（references/dev-native.md / dev-uniapp.md「开发前强制检查」）：以既有代码风格为准，不引入基线外的新样式值；继续开发新功能时建议先从既有代码提取色彩/字号/间距补建最小基线，经用户确认后按正常流程执行。
+
 ## 状态持久化（docs/miniapp/）
 
 在目标小程序项目根目录维护。**首次进入时若目录或文件不存在，agent 应主动创建**（mkdir -p + 写入模板）。
@@ -100,10 +102,10 @@ bash scripts/wechat-devtools-session.sh /path/to/wechat-project
 node scripts/wechat-visual-qa.js \
   --project /path/to/wechat-project \
   --route /pages/index/index \
-  --out-dir /tmp/speedcode-vqa
+  --out-dir /tmp/wechat-vqa
 ```
 
-Selector 和 page-data 检查默认 3000ms 超时。仅截图可加 `--no-selector-inspection --no-page-data`。复杂页面可用 `--inspection-timeout <ms>`。
+Selector 和 page-data 检查默认 3000ms 超时；selector 全部来自 `--selector` 或 `config.selectors`（无内置默认值，未提供则跳过 selector 检查）。AI flow 配 `typingSelector` 时轮询回复完成，未配置则按 `WECHAT_AI_WAIT_MS`（默认 26000ms）固定等待。仅截图可加 `--no-selector-inspection --no-page-data`。复杂页面可用 `--inspection-timeout <ms>`。
 
 ### 配置文件（flows）
 
@@ -117,6 +119,7 @@ Selector 和 page-data 检查默认 3000ms 超时。仅截图可加 `--no-select
       "route": "/pages/ai/ai",
       "inputSelector": "textarea",
       "sendSelector": ".composer button",
+      "typingSelector": ".typing",
       "privacyAgreeSelector": ".privacy-actions button:last-child"
     }
   }
@@ -130,7 +133,7 @@ node scripts/wechat-visual-qa.js \
   --project /path/to/wechat-project \
   --config /path/to/visual-qa.json \
   --flow full \
-  --out-dir /tmp/speedcode-vqa-full
+  --out-dir /tmp/wechat-vqa-full
 ```
 
 运行 AI/input flow：
@@ -141,11 +144,11 @@ node scripts/wechat-visual-qa.js \
   --config /path/to/visual-qa.json \
   --flow ai \
   --ai-question "用一句话解释这个页面" \
-  --out-dir /tmp/speedcode-vqa-ai
+  --out-dir /tmp/wechat-vqa-ai
 ```
 
 ### 视觉 QA 与报告标准
 
-详细检查清单、报告模板与失败排查见 `references/verification.md`（硬性检查清单、报告标准节）和 `references/wechat-devtools.md`（服务端口、路由、空态、inspector 卡住等）。
+详细检查清单、报告模板与失败排查见 `references/verification.md`（硬性检查清单、报告标准节）和 `references/wechat-devtools.md`（服务端口、路由、空态、inspector 卡住等）。检查项按 **A（脚本自动验证）/B（引导用户操作）/C（声明降级）** 三档证据分级执行，分级与过门判定见 verification.md「验证矩阵与证据分级」。
 
 **执行者**：agent 通过 bash 工具直接运行上述脚本，截图产物输出到 `--out-dir` 指定目录。逐张打开截图文件（Read 工具读取图片）进行人工级视觉检查，不可只看 summary.json。

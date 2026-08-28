@@ -12,6 +12,8 @@
 4. 如果基线中没有定义 → 先补入基线（更新 `design-baseline.md`），再开发。
 5. 完成后在代码注释中标注"复用自 design-baseline"，方便 ⑥ 验证时核对。
 
+**例外——存量项目基线缺失**（首次经 SKILL.md 第零步快捷路径接入、未走过 ③）：不强制先补基线。以既有代码风格为准，不引入新样式值；确需新值时从既有代码提取并记入 `decisions.md`，同时把"基线缺失"记入 `state.md`。此状态下 ⑥ 的基线对照按 references/verification.md 的降级口径执行（仅跨页面一致性对照）。继续开发新功能时，建议先从既有代码提取色彩/字号/间距补建最小基线，经用户确认后恢复正常流程。
+
 ## 项目形态
 
 Vue3 + Vite 工程：源码在 `src/`（`App.vue`、`main.js`、`manifest.json`、`pages.json`、`pages/`、`components/`、`static/`、`uni.scss`），**编译产物才是小程序**。`pages.json` 接管原生 `app.json` 的大部分职责（页面注册、tabBar、subPackages、globalStyle），`manifest.json` 的 `mp-weixin` 节接管 appid 等应用级配置。
@@ -25,7 +27,7 @@ Vue3 + Vite 工程：源码在 `src/`（`App.vue`、`main.js`、`manifest.json`�
 
 约定：
 
-- **DevTools（和 ⑥ 的 speedcode）打开的是产物目录，不是 `src/`**。日常开发验证直接打开 `dist/dev/mp-weixin`（uni 编译时会在产物里生成自己的 `project.config.json`）；项目根的 `project.config.json` 的 `miniprogramRoot` 指向 `dist/build/mp-weixin/`（industry-showroom 即如此），对应发布验证。
+- **DevTools（和 ⑥ 的截图验证脚本）打开的是产物目录，不是 `src/`**。日常开发验证直接打开 `dist/dev/mp-weixin`（uni 编译时会在产物里生成自己的 `project.config.json`）；项目根的 `project.config.json` 的 `miniprogramRoot` 指向 `dist/build/mp-weixin/`（industry-showroom 即如此），对应发布验证。
 - `src/pages.json`、`src/manifest.json` 与静态资源的改动同样要经编译才进产物——原生"改 app.json 保存即生效"的直觉在这里不成立。
 - **同版本策略**：所有 `@dcloudio/*` 依赖（dependencies 与 devDependencies 合起来看）锁同一版本号，混版本会编译错乱。industry-showroom 全族钉在 `3.0.0-5010520260709002`。新增 `@dcloudio/*` 依赖时照抄族内现有版本号（不要用 `^` 浮动）；升级时全族一起升，升完立刻跑一次 `npm run build:mp-weixin` 确认可编译（例外：`@dcloudio/types` 为类型包，跟随 `^3.4.x`，不参与编译版本族）。
 - `dev:h5` / `build:h5` 出 H5 同构产物（选 uni-app 的常见理由），但 ⑥ 的真渲染验证仍只针对 mp-weixin 产物；H5 差异用条件编译隔离，不混进微信端逻辑。
@@ -58,6 +60,6 @@ Vue3 + Vite 工程：源码在 `src/`（`App.vue`、`main.js`、`manifest.json`�
 
 ## 验证衔接
 
-- ⑥ 阶段的 `speedcode --project` 指向 dist 产物目录：日常开发验证 `dist/dev/mp-weixin`，发布前验证 `dist/build/mp-weixin`（与技术栈档案"验证产物目录"字段一致）。
+- ⑥ 阶段的 `scripts/wechat-visual-qa.js --project` 指向 dist 产物目录：日常开发验证 `dist/dev/mp-weixin`，发布前验证 `dist/build/mp-weixin`（与技术栈档案"验证产物目录"字段一致）。
 - **铁律：`src/` 改动（`.vue`、`pages.json`、`manifest.json`、`uni.scss`、`static/` 资源）后必须重新编译再验证**——watch 进程要等它编译完，发布验证先跑 `npm run build:mp-weixin`。产物目录里没有的改动等于不存在的改动，⑥ 截图看到的永远是产物而非源码。
 - 功能块完成 → 立即按 references/verification.md 走 ⑥，不要攒到最后；uni-app 多出的编译步骤不是推迟验证的理由，反而是最容易"以为改了其实没编"的栈。
