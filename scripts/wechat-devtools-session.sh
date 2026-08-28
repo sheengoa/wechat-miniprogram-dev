@@ -20,9 +20,10 @@ PROBE_RETRY=5     # 探针最大尝试次数
 log(){ echo "$(date +%H:%M:%S) $*"; }
 
 # 强杀：pkill SIGTERM → 等 3s → kill -9。用 timeout 包裹防止卡死
+# pattern 经环境变量传入 bash -c（env 不在进程 cmdline 里），避免 pkill -f 匹配到自身命令行自杀、L2 兜底失效
 kill_force(){
   local pat="$1"
-  timeout 5 bash -c "pkill -f '$pat' 2>/dev/null; sleep 3; pgrep -f '$pat' 2>/dev/null | xargs -r kill -9 2>/dev/null" 2>/dev/null
+  VQA_KILL_PATTERN="$pat" timeout 10 bash -c 'pkill -f "$VQA_KILL_PATTERN" 2>/dev/null; sleep 3; pgrep -f "$VQA_KILL_PATTERN" 2>/dev/null | xargs -r kill -9 2>/dev/null' 2>/dev/null
   sleep 1
 }
 
