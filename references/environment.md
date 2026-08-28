@@ -46,10 +46,10 @@ python3 -c "import json;c=json.load(open('project.config.json'));print(c.get('ap
 
 ### 2. DevTools CLI 发现已服务端口检查
 
-引用 `references/wechat-devtools.md` 的命令（路径随安装方式不同，以该文件为准）：
+引用 `references/wechat-devtools.md` 的命令（路径随安装方式不同，以该文件为准；AppImage 路径可用 `WECHAT_DEVTOOLS_APPIMAGE` 环境变量覆盖）：
 
 ```bash
-nohup /home/ao/.local/bin/wechat-devtools.AppImage --appimage-extract-and-run >/tmp/wechat-devtools.log 2>&1 &
+nohup "$HOME/.local/bin/wechat-devtools.AppImage" --appimage-extract-and-run >/tmp/wechat-devtools.log 2>&1 &
 find /tmp/appimage_extracted_* -maxdepth 2 -path '*/bin/wechat-devtools-cli' -type f 2>/dev/null | head -1
 ```
 
@@ -58,7 +58,7 @@ cat ~/.config/wechat-devtools/Default/.ide 2>/dev/null
 cat ~/.config/wechat-devtools/Default/.ide-status 2>/dev/null
 ```
 
-失败处置（同 speedcode 文档的 Failure Modes）：
+失败处置（同 references/wechat-devtools.md 的故障速查表）：
 
 - CLI 找不到 → 先启动 DevTools，再重试发现。
 - 端口文件为空/无内容 → 服务端口未开启，指引用户在 DevTools **`设置→安全设置→服务端口`** 开启；这是用户点击项，agent 不代点。
@@ -71,6 +71,26 @@ node -v && npm -v
 ```
 
 缺少时让用户安装（版本以官方文档为准），agent 不代装全局环境。
+
+### 4. 已知坑自动检查（project.config.json）
+
+对 ⑥ 将打开的目录（native 为项目根或 `miniprogramRoot` 指向的根；uniapp 为产物目录 `dist/dev/mp-weixin`，该文件由 uni 编译生成）下的 `project.config.json` 跑：
+
+```bash
+python3 - <<'EOF'
+import json
+c = json.load(open('project.config.json'))
+print('libVersion:', c.get('libVersion') or '<未设置>')
+print('compileType:', c.get('compileType') or '<未设置>')
+print('compileHotReLoad:', c.get('setting', {}).get('compileHotReLoad', '<未设置>'))
+EOF
+```
+
+判定（坑点背景见 references/wechat-devtools.md"一次性配置坑"）：
+
+- `libVersion` 为 `latest` 或未设置 → 修复为具体版本号（如 3.12.1）：`latest` 会让 automator checkVersion 崩溃。
+- `compileType` 应为 `miniprogram`；若 IDE 报"编译 game.json 未找到"+模拟器黑屏，多为 AppID 误注册成小游戏类型，只能重新注册（引导用户在官方平台处理）。
+- `compileHotReLoad` 应为 `true`：否则改代码不进模拟器，⑥ 会验证到旧构建。
 
 ## 常见场景处置
 
@@ -87,6 +107,7 @@ node -v && npm -v
     ## 环境清单（④ 回填）
     - appid: wxXXXXXX（或注明"测试号/待回填"）
     - project.config.json: 已存在，miniprogramRoot=<路径>
+    - 已知坑检查: libVersion=x.y.z / compileType=miniprogram / compileHotReLoad=true
     - DevTools CLI: 已发现（路径）
     - 服务端口: 已开启（.ide 端口 xxxx）
     - node/npm: vX.XX.X / vX.XX.X
