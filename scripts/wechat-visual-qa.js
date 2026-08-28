@@ -141,7 +141,7 @@ function ensureIdeRunning() {
 
 function findCli() {
   if (process.env.WECHAT_CLI && fs.existsSync(process.env.WECHAT_CLI)) return process.env.WECHAT_CLI;
-  const shell = "find /tmp/appimage_extracted_* -maxdepth 2 -path '*/bin/wechat-devtools-cli' -type f 2>/dev/null | head -1";
+  const shell = "find \"$HOME/.cache/wechat-devtools/squashfs-root/bin\" /tmp/appimage_extracted_* -maxdepth 2 -path '*/bin/wechat-devtools-cli' -type f 2>/dev/null | head -1";
   const found = spawnSync('bash', ['-lc', shell], { encoding: 'utf8' }).stdout.trim();
   if (found) return found;
   const appImage = findAppImage();
@@ -399,6 +399,37 @@ async function runAi(miniProgram, args, selectors, config) {
   return results;
 }
 
+async function probeReady(miniProgram) {
+  const probe = await tryWithTimeout(() => miniProgram.currentPage(), 25000, 'Readiness probe');
+  return probe.ok && probe.value && probe.value.path ? probe.value : null;
+}
+
+// M3：cli auto 不会触发编译，模拟器未渲染时"连上但一切命令挂起"。
+// 探针失败则补 cli open 触发编译后重探；仍失败报错指向 session.sh；登录过期（code 10）直接报错不重试
+async function ensureSimulatorReady(miniProgram, cliPath, projectPath) {
+  if (await probeReady(miniProgram)) return;
+  console.log('Simulator not responding (probably not compiled), running cli open to trigger compile...');
+  spawnSync('bash', ['-lc', 'timeout 80 "$WQA_CLI" open --project "$WQA_PROJECT" >/tmp/wdt-open.log 2>&1; exit 0'], {
+    encoding: 'utf8',
+    env: { ...process.env, WQA_CLI: cliPath, WQA_PROJECT: projectPath },
+    timeout: 90000
+  });
+  let openLog = '';
+  try {
+    openLog = fs.readFileSync('/tmp/wdt-open.log', 'utf8');
+  } catch (err) {
+    // open 日志读取失败不阻塞，交由探针裁决
+  }
+  if (openLog.includes('需要重新登录')) {
+    throw new Error('DevTools requires re-login (code 10). Log in via the GUI, then rerun.');
+  }
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (await probeReady(miniProgram)) return;
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+  throw new Error('Simulator did not become ready after cli open. Run scripts/wechat-devtools-session.sh for the full boot chain, then rerun.');
+}
+
 (async () => {
   const args = parseArgs(process.argv);
   if (args.help) {
@@ -445,6 +476,7 @@ async function runAi(miniProgram, args, selectors, config) {
   }
 
   try {
+    await ensureSimulatorReady(miniProgram, cliPath, args.project);
     if (args.evalFile) {
       const seed = require(path.resolve(args.evalFile));
       await withTimeout(() => seed(miniProgram), 60000, 'eval-file seed');

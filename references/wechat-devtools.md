@@ -35,6 +35,7 @@
 - `mp.screenshot({ path })` 截的是模拟器视口（不含 IDE 外壳，也不含原生导航栏），检查导航相关视觉需人工补看。
 - Selector/page-data 检查默认 3000ms 超时；脚本先探测旧版 Page Inspector，不可用时自动降级 `wx.createSelectorQuery`（此时拿不到文本，只有 box），并在 summary.json 标注 `selectorInspectionMode`。
 - WXSS 兼容性：`inset` 简写在模拟器内核可能不支持（表现为遮罩不可见、热区扩展失效）→ 显式写 `top/right/bottom/left`。
+- 直跑 `wechat-visual-qa.js`（不经 session.sh）时：连接/启动后先就绪探针，未就绪自动补 `cli open` 触发编译再探针（3 轮），仍失败则报错并指向 session.sh；检测到登录过期（code 10）直接报错不重试。
 - 断言金额/状态时不得假设上轮残留；清 storage 播种后再断言。
 
 ## 一次性配置坑（新项目必查）
