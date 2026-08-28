@@ -1,3 +1,6 @@
 # 本机 agent 约定文件，不入库
 AGENTS.md
 CLAUDE.md
+
+# 开发过程文档（设计 spec / 实施计划），不入库
+docs/
