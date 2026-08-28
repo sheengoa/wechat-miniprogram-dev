@@ -12,7 +12,8 @@ if [ ! -f package.json ]; then
 fi
 
 if [ ! -d node_modules/miniprogram-automator ]; then
-  npm install "miniprogram-automator@$VERSION" --ignore-scripts --no-audit --no-fund
+  # npm 输出走 stderr：stdout 只保留最后的 JSON，供 session.sh 的 find_automator 解析
+  npm install "miniprogram-automator@$VERSION" --ignore-scripts --no-audit --no-fund 1>&2
 fi
 
 node -e "require('miniprogram-automator'); console.log(JSON.stringify({ok:true, automatorDir: process.cwd()}))"
