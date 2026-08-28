@@ -167,6 +167,10 @@ for attempt in $(seq 1 $OPEN_RETRY); do
     log "open 完成（第 ${attempt} 次）"
     OPEN_OK=1; break
   fi
+  if grep -q '需要重新登录' /tmp/wdt-open.log 2>/dev/null; then
+    log "L3: DevTools 需要重新登录（code 10），请在 GUI 中登录后重试"
+    exit 1
+  fi
   log "open 未见成功标记（第 ${attempt}/${OPEN_RETRY} 次），重试"
   sleep 3
 done
@@ -176,6 +180,11 @@ done
 log "cli auto 挂自动化（stdin 保活，setsid 脱离调用方进程组）"
 # 先杀残留 auto 进程，避免端口冲突
 kill_force 'wechat-devtools-cli.*auto'
+# 检查 auto 日志是否有登录错误
+if grep -q '需要重新登录' /tmp/wdt-auto.log 2>/dev/null; then
+  log "L3: DevTools 需要重新登录（code 10），请在 GUI 中登录后重试"
+  exit 1
+fi
 BOUND=0
 for attempt in 1 2; do
   setsid bash -c "sleep infinity | exec '$CLI' auto --project '$PROJ' --auto-port '$AUTO_PORT' >/tmp/wdt-auto.log 2>&1" >/dev/null 2>&1 &
