@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
@@ -46,7 +47,10 @@ Options:
   --cli <path>         WeChat DevTools CLI path. Auto-detected when omitted.
   --port <number>      Automator launch port. Defaults to WECHAT_PORT or 29431.
   --config <path>      JSON config for app-specific routes, selectors, and flows.
-  --selector <css>     Extra selector to capture text/box. Can repeat.
+                       AI flow supports typingSelector to poll until the reply finishes.
+  --selector <css>     Extra selector to capture text/box. Can repeat. Selector
+                       inspection is skipped when none is provided via --selector
+                       or config.selectors (no built-in defaults).
   --wait <ms>          Wait after route launch before capture. Defaults to 1500.
   --inspection-timeout <ms>
                        Max wait for selector or page-data inspection. Defaults to 3000.
@@ -54,6 +58,10 @@ Options:
                        Capture screenshots without reading selector text/boxes.
   --no-page-data       Capture screenshots without reading page data.
   --eval-file <path>   JS file exporting async function(miniProgram) to seed state.
+
+Environment:
+  WECHAT_PORT / WECHAT_CLI / WECHAT_AUTOMATOR_DIR
+  WECHAT_AI_WAIT_MS    AI flow reply wait cap, defaults to 26000.
 `;
 }
 
@@ -79,15 +87,65 @@ async function tryWithTimeout(task, timeout, label) {
   }
 }
 
+function homeDir() {
+  return process.env.HOME || os.homedir();
+}
+
+function ideStatusFile() {
+  return path.join(homeDir(), '.config/wechat-devtools/Default/.ide-status');
+}
+
+function findAppImage() {
+  const candidates = [
+    process.env.WECHAT_DEVTOOLS_APPIMAGE,
+    path.join(homeDir(), '.local/bin/wechat-devtools.AppImage'),
+    path.join(homeDir(), '.local/share/wechat-devtools/wechat-devtools.AppImage'),
+    '/opt/wechat-devtools/wechat-devtools.AppImage',
+    '/usr/local/bin/wechat-devtools.AppImage'
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  const onPath = spawnSync('bash', ['-lc', 'command -v wechat-devtools'], { encoding: 'utf8' }).stdout.trim();
+  return onPath || null;
+}
+
+function ideRunning() {
+  try {
+    return fs.readFileSync(ideStatusFile(), 'utf8').trim() === 'On';
+  } catch (err) {
+    return false;
+  }
+}
+
+// M2 铁律：启动前必须清掉陈旧 .ide/.ide-status，否则新实例去连死端口直到 wedge；
+// --disable-gpu 绕开 Linux AppImage 的 Skyline 模拟器后端故障（黑屏）。
+// budget 4s x 40 = 160s 与 session.sh 的 M2 预算一致
+function startIdeAndWait(appImage) {
+  const cfgDir = path.dirname(ideStatusFile());
+  const cmd = `rm -f '${cfgDir}/.ide' '${cfgDir}/.ide-status'`
+    + `; nohup '${appImage}' --appimage-extract-and-run --disable-gpu --disable-software-rasterizer >/tmp/wechat-devtools.log 2>&1 &`
+    + ` for i in $(seq 1 40); do sleep 4; [ "$(cat '${cfgDir}/.ide-status' 2>/dev/null)" = On ] && exit 0; done; exit 1`;
+  const result = spawnSync('bash', ['-lc', cmd], { encoding: 'utf8', timeout: 180000 });
+  return result.status === 0;
+}
+
+// automator.launch 不会带 GPU 规避参数，端口未占用直接 launch 前先确保 IDE 以安全参数在跑
+function ensureIdeRunning() {
+  if (process.env.WECHAT_CLI || ideRunning()) return;
+  const appImage = findAppImage();
+  if (!appImage) return;
+  console.log('IDE not running, starting DevTools (Linux AppImage, GPU disabled)...');
+  startIdeAndWait(appImage);
+}
+
 function findCli() {
   if (process.env.WECHAT_CLI && fs.existsSync(process.env.WECHAT_CLI)) return process.env.WECHAT_CLI;
   const shell = "find /tmp/appimage_extracted_* -maxdepth 2 -path '*/bin/wechat-devtools-cli' -type f 2>/dev/null | head -1";
   const found = spawnSync('bash', ['-lc', shell], { encoding: 'utf8' }).stdout.trim();
   if (found) return found;
-  const appImage = '/home/ao/.local/bin/wechat-devtools.AppImage';
-  if (fs.existsSync(appImage)) {
-    spawnSync('bash', ['-lc', `nohup ${appImage} --appimage-extract-and-run >/tmp/wechat-devtools.log 2>&1 &`]);
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
+  const appImage = findAppImage();
+  if (appImage && !ideRunning() && startIdeAndWait(appImage)) {
     const afterStart = spawnSync('bash', ['-lc', shell], { encoding: 'utf8' }).stdout.trim();
     if (afterStart) return afterStart;
   }
@@ -193,7 +251,7 @@ async function inspectSelectors(miniProgram, page, selectors, timeout) {
 
 async function capture(miniProgram, page, outDir, label, selectors, args) {
   const file = path.join(outDir, `${label}.png`);
-  await miniProgram.screenshot({ path: file });
+  await withTimeout(() => miniProgram.screenshot({ path: file }), 15000, `Screenshot ${label}`);
   const item = {
     label,
     route: page.path,
@@ -202,7 +260,7 @@ async function capture(miniProgram, page, outDir, label, selectors, args) {
     boxes: {}
   };
 
-  if (args.inspectSelectors) {
+  if (args.inspectSelectors && selectors.length) {
     const selectorResult = await inspectSelectors(
       miniProgram,
       page,
@@ -222,6 +280,9 @@ async function capture(miniProgram, page, outDir, label, selectors, args) {
     }
   } else {
     item.selectorInspectionSkipped = true;
+    if (!selectors.length) {
+      item.selectorInspectionSkipReason = 'no selectors configured (--selector or config.selectors)';
+    }
   }
 
   if (args.inspectPageData) {
@@ -259,9 +320,9 @@ async function capture(miniProgram, page, outDir, label, selectors, args) {
 
 async function maybeAcceptPrivacy(page, selector) {
   if (!selector) return;
-  const agree = await page.$(selector);
+  const agree = await withTimeout(() => page.$(selector), 5000, `Privacy selector ${selector}`);
   if (agree) {
-    await agree.tap();
+    await withTimeout(() => agree.tap(), 5000, 'Privacy agree tap');
     await page.waitFor(800);
   }
 }
@@ -270,7 +331,7 @@ async function runRoutes(miniProgram, args, selectors) {
   const results = [];
   for (let index = 0; index < args.routes.length; index += 1) {
     const route = args.routes[index];
-    const page = await miniProgram.reLaunch(route);
+    const page = await withTimeout(() => miniProgram.reLaunch(route), 30000, `reLaunch ${route}`);
     await page.waitFor(args.wait);
     results.push(await capture(miniProgram, page, args.outDir, safeLabel(route, index), selectors, args));
   }
@@ -287,6 +348,21 @@ async function runConfiguredFlow(miniProgram, args, selectors, config, name) {
   return runRoutes(miniProgram, args, selectors);
 }
 
+// 优先轮询 typing 指示器消失（回复完成即提前结束）；未配置 typingSelector 时退回固定等待
+async function waitForAiReply(page, flow, capMs) {
+  const typingSelector = flow.typingSelector;
+  if (!typingSelector) {
+    await page.waitFor(capMs);
+    return;
+  }
+  const deadline = Date.now() + capMs;
+  while (Date.now() < deadline) {
+    await page.waitFor(1000);
+    const probe = await tryWithTimeout(() => page.$(typingSelector), 3000, 'AI typing probe');
+    if (!probe.ok || !probe.value) return;
+  }
+}
+
 async function runAi(miniProgram, args, selectors, config) {
   const flow = config.flows && config.flows.ai;
   if (!flow || !flow.route) {
@@ -295,21 +371,21 @@ async function runAi(miniProgram, args, selectors, config) {
   const results = [];
   let page;
   if (flow.welcomeRoute) {
-    page = await miniProgram.reLaunch(flow.welcomeRoute);
+    page = await withTimeout(() => miniProgram.reLaunch(flow.welcomeRoute), 30000, `reLaunch ${flow.welcomeRoute}`);
     await page.waitFor(args.wait);
     await maybeAcceptPrivacy(page, flow.privacyAgreeSelector);
   }
-  page = await miniProgram.reLaunch(flow.route);
+  page = await withTimeout(() => miniProgram.reLaunch(flow.route), 30000, `reLaunch ${flow.route}`);
   await page.waitFor(args.wait);
   results.push(await capture(miniProgram, page, args.outDir, '01-ai-before', selectors, args));
 
-  const input = await page.$(flow.inputSelector || 'textarea');
-  const send = await page.$(flow.sendSelector || 'button');
+  const input = await withTimeout(() => page.$(flow.inputSelector || 'textarea'), 5000, 'AI input selector');
+  const send = await withTimeout(() => page.$(flow.sendSelector || 'button'), 5000, 'AI send selector');
   if (input && send) {
-    await input.input(args.aiQuestion || '用一句话解释这个页面');
-    await send.tap();
-    await page.waitFor(Number(process.env.WECHAT_AI_WAIT_MS || 26000));
-    page = await miniProgram.currentPage();
+    await withTimeout(() => input.input(args.aiQuestion || '用一句话解释这个页面'), 5000, 'AI input fill');
+    await withTimeout(() => send.tap(), 5000, 'AI send tap');
+    await waitForAiReply(page, flow, Number(process.env.WECHAT_AI_WAIT_MS || 26000));
+    page = await withTimeout(() => miniProgram.currentPage(), 10000, 'currentPage after send');
     results.push(await capture(miniProgram, page, args.outDir, '02-ai-after-send', selectors, args));
   } else {
     results.push({
@@ -336,21 +412,14 @@ async function runAi(miniProgram, args, selectors, config) {
   const config = loadConfig(args.config);
   const automator = loadAutomator();
   const cliPath = args.cli || findCli();
-  const selectors = args.selectors.length ? args.selectors : (config.selectors || [
-    '.page-topbar',
-    '.topbar-title',
-    '.ai-title',
-    '.question',
-    '.composer',
-    '.error',
-    '.typing'
-  ]);
+  // selector 全部来自 --selector / config.selectors，不设项目相关的内置默认值
+  const selectors = args.selectors.length ? args.selectors : (config.selectors || []);
 
   const port = args.port || Number(process.env.WECHAT_PORT || 29431);
 
   let miniProgram;
-  const portInUse = spawnSync('bash', ['-lc', `ss -tln 2>/dev/null | grep -q ":${port} "`]).status === 0;
-  if (portInUse) {
+  const connectedToExisting = spawnSync('bash', ['-lc', `ss -tln 2>/dev/null | grep -q ":${port} "`]).status === 0;
+  if (connectedToExisting) {
     console.log(`Port ${port} detected in use, connecting to existing auto session...`);
     const wsEndpoint = `ws://127.0.0.1:${port}`;
     try {
@@ -365,6 +434,7 @@ async function runAi(miniProgram, args, selectors, config) {
       throw connectErr;
     }
   } else {
+    ensureIdeRunning();
     miniProgram = await automator.launch({
       cliPath,
       projectPath: args.project,
@@ -377,7 +447,7 @@ async function runAi(miniProgram, args, selectors, config) {
   try {
     if (args.evalFile) {
       const seed = require(path.resolve(args.evalFile));
-      await seed(miniProgram);
+      await withTimeout(() => seed(miniProgram), 60000, 'eval-file seed');
     }
     let results;
     if (args.flow === 'ai') results = await runAi(miniProgram, args, selectors, config);
@@ -391,7 +461,12 @@ async function runAi(miniProgram, args, selectors, config) {
     console.log(JSON.stringify({ ok: true, summaryPath, outDir: args.outDir, results }, null, 2));
   } finally {
     try {
-      await withTimeout(() => miniProgram.close(), 5000, 'Automator close');
+      if (connectedToExisting) {
+        // 复用 session.sh 的保活会话：只断连，不 close（close 会拆掉 IDE 上的会话，破坏复用）
+        await withTimeout(() => miniProgram.disconnect(), 5000, 'Automator disconnect');
+      } else {
+        await withTimeout(() => miniProgram.close(), 5000, 'Automator close');
+      }
     } catch (err) {
       console.warn(err.message);
       try {
