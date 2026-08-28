@@ -12,8 +12,8 @@ PROJ="${1:-}"
 AUTO_PORT="${AUTO_PORT:-29431}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 AUTOMATOR_DIR="${WECHAT_AUTOMATOR_DIR:-/tmp/wechat-devtools-automator}"
-BUDGET_STAGE=80   # 单阶段秒数预算
-BUDGET_TOTAL=420  # 整体预算
+OPEN_BUDGET=35   # cli open 单次窗口秒数（前台 timeout，成功即提前返回）
+BUDGET_TOTAL=420  # 整体预算（全阶段累计，超限进 L3，不再只约束启动循环）
 OPEN_RETRY=2      # cli open 最大尝试次数
 PROBE_RETRY=5     # 探针最大尝试次数
 
@@ -139,8 +139,9 @@ else
     log "L2: IDE 未就绪，尝试加 --no-sandbox 重启"
     kill_force 'wechat[-]devtools[.]AppImage'
     nohup "$APPIMG" --appimage-extract-and-run --disable-gpu --no-sandbox >/tmp/wechat-devtools.log 2>&1 &
-    SECONDS_TOTAL=0
-    while [ $SECONDS_TOTAL -lt 60 ]; do
+    # L2 窗口仍为 60s（15 轮×4s），但不再清零总预算计数
+    for i in $(seq 1 15); do
+      [ $SECONDS_TOTAL -lt $MAIN_DEADLINE ] || break
       sleep 4; SECONDS_TOTAL=$((SECONDS_TOTAL+4))
       st=$(cat ~/.config/wechat-devtools/Default/.ide-status 2>/dev/null)
       [ "$st" = "On" ] && break
@@ -154,21 +155,25 @@ fi
 CLI=$(find_cli) || { log "未找到 wechat-devtools-cli，先启动一次 DevTools 或设 WECHAT_DEVTOOLS_CLI"; exit 1; }
 log "CLI: $CLI"
 
-# L1: cli open 触发编译，失败重试一次
+# L1: cli open 触发编译，失败重试一次。前台跑（成功即提前返回）：退出码 0 判成功，
+# 不再只依赖 CLI 输出标记（版本变化会导致 grep 失效）；探针始终是最终裁决
 log "cli open 触发编译（cli auto 不会编译，模拟器不渲染则自动化聋）"
 OPEN_OK=0
 for attempt in $(seq 1 $OPEN_RETRY); do
-  timeout "$BUDGET_STAGE" bash -c "sleep infinity | '$CLI' open --project '$PROJ' >/tmp/wdt-open.log 2>&1 & sleep 35; kill %1 2>/dev/null" 2>/dev/null
-  if grep -qE '✔ open|open$' /tmp/wdt-open.log 2>/dev/null; then
-    log "open 完成（第 ${attempt} 次）"
+  [ $SECONDS_TOTAL -lt $MAIN_DEADLINE ] || { log "L3: 总预算 ${MAIN_DEADLINE}s 耗尽，跳过 open 重试，靠探针裁决"; break; }
+  timeout "$OPEN_BUDGET" "$CLI" open --project "$PROJ" >/tmp/wdt-open.log 2>&1
+  open_rc=$?
+  SECONDS_TOTAL=$((SECONDS_TOTAL+OPEN_BUDGET+1))
+  if [ "$open_rc" = 0 ] || grep -qE '✔ open|open$' /tmp/wdt-open.log 2>/dev/null; then
+    log "open 完成（第 ${attempt} 次，rc=${open_rc}）"
     OPEN_OK=1; break
   fi
   if grep -q '需要重新登录' /tmp/wdt-open.log 2>/dev/null; then
     log "L3: DevTools 需要重新登录（code 10），请在 GUI 中登录后重试"
     exit 1
   fi
-  log "open 未见成功标记（第 ${attempt}/${OPEN_RETRY} 次），重试"
-  sleep 3
+  log "open 未见成功标记（第 ${attempt}/${OPEN_RETRY} 次，rc=${open_rc}），重试"
+  sleep 3; SECONDS_TOTAL=$((SECONDS_TOTAL+3))
 done
 [ "$OPEN_OK" = 0 ] && log "L2: cli open 多次未见成功标记，靠探针裁决"
 
@@ -184,6 +189,7 @@ kill_force 'wechat-devtools-cli.*auto'
 rm -f /tmp/wdt-auto.log
 BOUND=0
 for attempt in 1 2; do
+  [ $SECONDS_TOTAL -lt $MAIN_DEADLINE ] || { log "L3: 总预算 ${MAIN_DEADLINE}s 耗尽"; exit 1; }
   setsid bash -c "sleep infinity | exec '$CLI' auto --project '$PROJ' --auto-port '$AUTO_PORT' >/tmp/wdt-auto.log 2>&1" >/dev/null 2>&1 &
   for i in $(seq 1 20); do
     sleep 3; SECONDS_TOTAL=$((SECONDS_TOTAL+3))
@@ -207,6 +213,7 @@ log "自动化端口 $AUTO_PORT 已绑定且可连接"
 log "探针等待模拟器就绪（总预算内循环）"
 PROBE_OK=0
 for i in $(seq 1 $PROBE_RETRY); do
+  [ $SECONDS_TOTAL -lt $MAIN_DEADLINE ] || break
   R=$(AUTO_PORT=$AUTO_PORT probe_once | tail -1)
   case "$R" in
     PAGE\ pages/*) log "就绪: $R"; PROBE_OK=1; break ;;
