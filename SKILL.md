@@ -43,6 +43,7 @@ description: Use when developing WeChat mini programs end-to-end — requirement
     - backend: cloudbase | custom
     - appid: wxXXXXXX
     - pages: []
+    - 验证产物目录: native 为项目根；uniapp 为 dist/dev|build/mp-weixin（② 选型后回填）
     - 设计规范基线: docs/miniapp/design-baseline.md 的路径（③ 产生后回填）
 
 `docs/miniapp/decisions.md`：记录关键决策（选型理由、方案取舍、版本变更）。
