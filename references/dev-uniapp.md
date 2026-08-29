@@ -53,6 +53,7 @@ Vue3 + Vite 工程：源码在 `src/`（`App.vue`、`main.js`、`manifest.json`�
 ## 实现纪律
 
 - 严格遵守 `docs/miniapp/design-baseline.md`：实现前先读 **色彩、字号阶梯、间距体系、组件清单及状态、图标风格与来源约定** 五个字段，复用既有组件类与样式变量，不重画。基线的色彩值与间距档位落进 `src/uni.scss` 变量、页面引用变量，不散落硬编码。实现中出现基线之外的样式冲动（如想新画一个按钮样式）→ 先对照"组件清单及状态"找既有组件；确有理由需新值 → 按 design.md 的改基线流程停下向用户提出，不先斩后奏、不悄悄绕开。
+- 自定义导航与返回键**默认复用 skill 内置组件**：拷贝 `references/components/capsule-navbar.vue` 与 `references/components/native-layout.js`（胶囊避让变量计算），页面用 `ref` 把 `getNativeLayoutStyle()` 结果经 `:native-style` 传入，返回动作在 `@back` 处理；接入方式与视觉规格见 design.md「内置默认导航栏与返回键组件」一节，不得各页自绘返回控件。
 - 静态资源（图标/图片）放 `src/static/`，先落盘再引用，杜绝悬空路径——部分悬空引用编译期不报错，拖到 ⑥ 截图才发现就是整块返工。
 - 新增页面先注册进 `src/pages.json`（`pages` 或 `subPackages`）再编译，注册后同步回填 `docs/miniapp/state.md` 的 `pages` 字段，两处保持一致。
 - 每个 `input`/`textarea` 有对应 `data` 绑定与校验（必填、格式如手机号 `^1\d{10}$`）；弹层有开启/关闭两条路径与遮罩拦截，不允许"点了没反应"。
