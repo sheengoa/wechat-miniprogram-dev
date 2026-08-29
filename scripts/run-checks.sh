@@ -22,6 +22,9 @@ fi
 
 node scripts/wechat-visual-qa.js --help >/dev/null || fail=1
 
+# 单元测试（node:test，纯函数断言，不依赖微信环境）
+node scripts/wechat-visual-qa.test.js >/dev/null || fail=1
+
 if [ "$fail" = 0 ]; then
   echo "checks passed"
 fi

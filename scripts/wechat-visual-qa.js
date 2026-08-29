@@ -2,6 +2,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 
 function parseArgs(argv) {
@@ -42,6 +43,12 @@ function usage() {
   node wechat-visual-qa.js --project <wechat-project> --route /pages/foo/foo --out-dir /tmp/vqa
   node wechat-visual-qa.js --project <wechat-project> --config visual-qa.json --flow full --out-dir /tmp/vqa
   node wechat-visual-qa.js --project <wechat-project> --config visual-qa.json --flow ai --ai-question "..." --out-dir /tmp/vqa
+  node wechat-visual-qa.js --project <wechat-project> --config visual-qa.json --flow <interaction> --out-dir /tmp/vqa
+
+Interaction flows（uni-app 深层组件点击）: config.flows.<name> = { route, steps: [...] }，每个 step
+  为 { label, action: 'tap', component, componentIndex?, selector, wait?, expect }。脚本从编译产物 WXML
+  解析目标节点，定位对应 Vue 组件作用域并调用其模板绑定的 tap 处理函数；expect 支持
+  componentDataChanged / screenshotChanged / route 断言。wx:for 目标必须用 :nth-child(n)。
 
 Options:
   --cli <path>         WeChat DevTools CLI path. Auto-detected when omitted.
@@ -60,7 +67,8 @@ Options:
   --eval-file <path>   JS file exporting async function(miniProgram) to seed state.
 
 Environment:
-  WECHAT_PORT / WECHAT_CLI / WECHAT_AUTOMATOR_DIR
+  WECHAT_DEVTOOLS_CLI / WECHAT_CLI  DevTools CLI path override.
+  WECHAT_PORT / WECHAT_AUTOMATOR_DIR
   WECHAT_AI_WAIT_MS    AI flow reply wait cap, defaults to 26000.
 `;
 }
@@ -140,7 +148,9 @@ function ensureIdeRunning() {
 }
 
 function findCli() {
-  if (process.env.WECHAT_CLI && fs.existsSync(process.env.WECHAT_CLI)) return process.env.WECHAT_CLI;
+  // session.sh 与文档使用 WECHAT_DEVTOOLS_CLI，历史调用方使用 WECHAT_CLI，两者都接受
+  const envCli = process.env.WECHAT_DEVTOOLS_CLI || process.env.WECHAT_CLI;
+  if (envCli && fs.existsSync(envCli)) return envCli;
   const shell = "find \"$HOME/.cache/wechat-devtools/squashfs-root/bin\" /tmp/appimage_extracted_* -maxdepth 2 -path '*/bin/wechat-devtools-cli' -type f 2>/dev/null | head -1";
   const found = spawnSync('bash', ['-lc', shell], { encoding: 'utf8' }).stdout.trim();
   if (found) return found;
@@ -180,6 +190,289 @@ function safeLabel(route, index) {
   return `${String(index + 1).padStart(2, '0')}-${route.replace(/[\\/]/g, '-').replace(/^-/, '')}`;
 }
 
+// ---------- uni-app 深层组件交互引擎 ----------
+// uni-app 编译后事件绑定在 Vue 组件实例上，编译产物表面看不到。以下从编译产物 WXML
+// 解析目标节点及其 tap 绑定，结合运行时组件作用域调用真实处理函数；直接改组件状态不算点击。
+
+function parseWxmlAttributes(source) {
+  const attributes = {};
+  let index = 0;
+  while (index < source.length) {
+    while (/\s/.test(source[index] || '')) index += 1;
+    if (index >= source.length) break;
+    const nameStart = index;
+    while (index < source.length && !/[\s=]/.test(source[index])) index += 1;
+    const name = source.slice(nameStart, index);
+    while (/\s/.test(source[index] || '')) index += 1;
+    if (source[index] !== '=') {
+      attributes[name] = '';
+      continue;
+    }
+    index += 1;
+    while (/\s/.test(source[index] || '')) index += 1;
+    const quote = source[index];
+    if (quote === '"' || quote === "'") {
+      index += 1;
+      const valueStart = index;
+      while (index < source.length && source[index] !== quote) index += 1;
+      attributes[name] = source.slice(valueStart, index);
+      index += 1;
+    } else {
+      const valueStart = index;
+      while (index < source.length && !/\s/.test(source[index])) index += 1;
+      attributes[name] = source.slice(valueStart, index);
+    }
+  }
+  return attributes;
+}
+
+function parseWxml(source) {
+  const root = { type: 'root', children: [], parent: null };
+  const stack = [root];
+  let index = 0;
+  while (index < source.length) {
+    const open = source.indexOf('<', index);
+    if (open === -1) break;
+    if (open > index) {
+      stack.at(-1).children.push({ type: 'text', value: source.slice(index, open), parent: stack.at(-1) });
+    }
+    if (source.startsWith('<!--', open)) {
+      const close = source.indexOf('-->', open + 4);
+      index = close === -1 ? source.length : close + 3;
+      continue;
+    }
+    let close = open + 1;
+    let quote = '';
+    while (close < source.length) {
+      const char = source[close];
+      if (quote) {
+        if (char === quote) quote = '';
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === '>') {
+        break;
+      }
+      close += 1;
+    }
+    if (close >= source.length) throw new Error('WXML 中存在未闭合的标签');
+    const token = source.slice(open + 1, close).trim();
+    index = close + 1;
+    if (!token || token.startsWith('!') || token.startsWith('?')) continue;
+    if (token.startsWith('/')) {
+      const tag = token.slice(1).trim();
+      while (stack.length > 1 && stack.at(-1).tag !== tag) stack.pop();
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+    const selfClosing = token.endsWith('/');
+    const content = selfClosing ? token.slice(0, -1).trim() : token;
+    const match = content.match(/^([^\s]+)([\s\S]*)$/);
+    if (!match) continue;
+    const parent = stack.at(-1);
+    const node = {
+      type: 'element',
+      tag: match[1],
+      attributes: parseWxmlAttributes(match[2]),
+      children: [],
+      parent
+    };
+    parent.children.push(node);
+    if (!selfClosing) stack.push(node);
+  }
+  return root;
+}
+
+function parseSimpleSelector(source) {
+  const selector = { tag: '', id: '', classes: [], attributes: [], nthChild: null };
+  let rest = source;
+  const tag = rest.match(/^(\*|[A-Za-z][\w-]*)/);
+  if (tag) {
+    selector.tag = tag[1];
+    rest = rest.slice(tag[0].length);
+  }
+  while (rest) {
+    let match;
+    if ((match = rest.match(/^\.([\w-]+)/))) {
+      selector.classes.push(match[1]);
+    } else if ((match = rest.match(/^#([\w-]+)/))) {
+      selector.id = match[1];
+    } else if ((match = rest.match(/^\[([\w:-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]+)))?\]/))) {
+      selector.attributes.push({ name: match[1], value: match[2] ?? match[3] ?? match[4] });
+    } else if ((match = rest.match(/^:nth-child\((\d+)\)/))) {
+      selector.nthChild = Number(match[1]);
+    } else if ((match = rest.match(/^:first-child/))) {
+      selector.nthChild = 1;
+    } else {
+      throw new Error(`暂不支持的选择器片段：${rest}`);
+    }
+    rest = rest.slice(match[0].length);
+  }
+  return selector;
+}
+
+function parseSelector(selector) {
+  const parts = [];
+  let buffer = '';
+  let depth = 0;
+  let combinator = 'descendant';
+  const flush = () => {
+    if (!buffer.trim()) return;
+    parts.push({
+      selector: parseSimpleSelector(buffer.trim()),
+      combinator: parts.length ? combinator : null
+    });
+    buffer = '';
+    combinator = 'descendant';
+  };
+  for (let index = 0; index < selector.length; index += 1) {
+    const char = selector[index];
+    if (char === '[' || char === '(') depth += 1;
+    if (char === ']' || char === ')') depth -= 1;
+    if (depth === 0 && char === '>') {
+      flush();
+      combinator = 'child';
+      continue;
+    }
+    if (depth === 0 && /\s/.test(char)) {
+      flush();
+      continue;
+    }
+    buffer += char;
+  }
+  flush();
+  if (!parts.length) throw new Error(`选择器不能为空：${selector}`);
+  return parts;
+}
+
+function staticAttributeValues(value) {
+  const values = value.replace(/{{[\s\S]*?}}/g, ' ').split(/\s+/).filter(Boolean);
+  for (const match of value.matchAll(/['"]([^'"]+)['"]/g)) {
+    values.push(...match[1].split(/\s+/).filter(Boolean));
+  }
+  return new Set(values);
+}
+
+function matchSimpleSelector(node, selector) {
+  if (node.type !== 'element') return { matched: false };
+  if (selector.tag && selector.tag !== '*' && node.tag !== selector.tag) return { matched: false };
+  if (selector.id && !staticAttributeValues(node.attributes.id || '').has(selector.id)) return { matched: false };
+  const classes = staticAttributeValues(node.attributes.class || '');
+  if (selector.classes.some((name) => !classes.has(name))) return { matched: false };
+  for (const attribute of selector.attributes) {
+    if (!Object.hasOwn(node.attributes, attribute.name)) return { matched: false };
+    if (attribute.value !== undefined && node.attributes[attribute.name] !== attribute.value.trim()) {
+      return { matched: false };
+    }
+  }
+  let loopIndex = null;
+  if (selector.nthChild !== null) {
+    if (node.attributes['wx:for']) {
+      loopIndex = selector.nthChild - 1;
+    } else {
+      const siblings = node.parent.children.filter((child) => child.type === 'element');
+      if (siblings.indexOf(node) + 1 !== selector.nthChild) return { matched: false };
+    }
+  }
+  return { matched: true, loopIndex };
+}
+
+function findWxmlTarget(root, selector) {
+  const parts = parseSelector(selector);
+  const candidates = [];
+  const visit = (node) => {
+    if (node.type === 'element') {
+      const targetMatch = matchSimpleSelector(node, parts.at(-1).selector);
+      if (targetMatch.matched) {
+        let ancestor = node.parent;
+        let matched = true;
+        for (let index = parts.length - 1; index > 0; index -= 1) {
+          const relation = parts[index].combinator;
+          const expected = parts[index - 1].selector;
+          if (relation === 'child') {
+            if (!ancestor || !matchSimpleSelector(ancestor, expected).matched) matched = false;
+            ancestor = ancestor && ancestor.parent;
+          } else {
+            while (ancestor && !matchSimpleSelector(ancestor, expected).matched) ancestor = ancestor.parent;
+            if (!ancestor) matched = false;
+            ancestor = ancestor && ancestor.parent;
+          }
+          if (!matched) break;
+        }
+        if (matched) candidates.push({ node, loopIndex: targetMatch.loopIndex });
+      }
+    }
+    for (const child of node.children || []) visit(child);
+  };
+  visit(root);
+  if (candidates.length !== 1) {
+    throw new Error(`选择器 ${selector} 在 WXML 中匹配到 ${candidates.length} 个节点，需要改为唯一选择器`);
+  }
+  return candidates[0];
+}
+
+function stripBinding(value) {
+  const match = String(value || '').match(/^\s*{{\s*([\s\S]*?)\s*}}\s*$/);
+  return match ? match[1] : '';
+}
+
+function collectNodeText(node) {
+  return (node.children || [])
+    .map((child) => child.type === 'text' ? child.value : collectNodeText(child))
+    .join('')
+    .replace(/{{[\s\S]*?}}/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function resolveTapBinding(wxml, selector) {
+  const { node, loopIndex } = findWxmlTarget(parseWxml(wxml), selector);
+  const eventAttribute = ['bindtap', 'catchtap', 'bind:tap', 'catch:tap', 'capture-bind:tap', 'capture-catch:tap']
+    .find((name) => Object.hasOwn(node.attributes, name));
+  if (!eventAttribute) throw new Error(`选择器 ${selector} 匹配的节点没有 tap 事件绑定`);
+  const eventValue = node.attributes[eventAttribute];
+  const eventExpression = stripBinding(eventValue);
+  return {
+    tag: node.tag,
+    text: collectNodeText(node),
+    eventAttribute,
+    eventExpression,
+    eventLiteral: eventExpression ? '' : eventValue,
+    loopExpression: stripBinding(node.attributes['wx:for']),
+    loopItem: node.attributes['wx:for-item'] || 'item',
+    loopIndex,
+    idExpression: stripBinding(node.attributes.id),
+    idLiteral: stripBinding(node.attributes.id) ? '' : (node.attributes.id || ''),
+    dataset: Object.entries(node.attributes)
+      .filter(([name]) => name.startsWith('data-'))
+      .map(([name, value]) => ({
+        name: name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()),
+        expression: stripBinding(value),
+        literal: stripBinding(value) ? '' : value
+      }))
+  };
+}
+
+function componentWxmlPath(project, scopeIs) {
+  const root = path.resolve(project);
+  const file = path.resolve(root, `${String(scopeIs).replace(/^\/+/, '')}.wxml`);
+  if (!file.startsWith(`${root}${path.sep}`)) throw new Error(`非法组件路径：${scopeIs}`);
+  if (!fs.existsSync(file)) throw new Error(`找不到组件编译产物：${file}`);
+  return file;
+}
+
+function hashFile(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function changedTopLevelKeys(before, after) {
+  const keys = new Set([...Object.keys(before || {}), ...Object.keys(after || {})]);
+  return [...keys].filter((key) => JSON.stringify(before?.[key]) !== JSON.stringify(after?.[key]));
+}
+
+function normalizeRoute(route) {
+  return String(route || '').replace(/^\//, '').split('?')[0];
+}
+
 async function querySelectorBox(miniProgram, selector) {
   return miniProgram.evaluate(function (selectorArg) {
     return new Promise((resolve) => {
@@ -197,6 +490,131 @@ async function queryPageData(miniProgram) {
     const data = currentPage?.data || {};
     return JSON.parse(JSON.stringify(data));
   });
+}
+
+async function findUniComponent(miniProgram, locator, requestedIndex) {
+  const matches = await withTimeout(
+    () => miniProgram.evaluate(function (args) {
+      const page = getCurrentPages().slice(-1)[0];
+      const result = [];
+      function visit(vm) {
+        if (!vm) return;
+        const name = vm.$options && (vm.$options.__name || vm.$options.name) || '';
+        const scopeIs = vm.$scope && vm.$scope.is || '';
+        if (name === args.locator || scopeIs === args.locator || scopeIs.endsWith('/' + args.locator)) {
+          result.push({ name, scopeIs });
+        }
+        (vm.$children || []).forEach(visit);
+      }
+      visit(page && page.$vm);
+      return result;
+    }, { locator }),
+    10000,
+    `Find uni-app component ${locator}`
+  );
+  if (!matches.length) throw new Error(`当前页面的 uni-app 组件树中找不到 ${locator}`);
+  if (matches.length > 1 && requestedIndex === undefined) {
+    throw new Error(`组件 ${locator} 匹配到 ${matches.length} 个实例，请显式设置 componentIndex`);
+  }
+  const componentIndex = requestedIndex ?? 0;
+  if (componentIndex < 0 || componentIndex >= matches.length) {
+    throw new Error(`组件 ${locator} 只有 ${matches.length} 个实例，componentIndex=${componentIndex} 无效`);
+  }
+  return { ...matches[componentIndex], componentIndex };
+}
+
+async function readUniComponentData(miniProgram, component) {
+  return withTimeout(
+    () => miniProgram.evaluate(function (args) {
+      const page = getCurrentPages().slice(-1)[0];
+      const matches = [];
+      function visit(vm) {
+        if (!vm) return;
+        if (vm.$scope && vm.$scope.is === args.scopeIs) matches.push(vm);
+        (vm.$children || []).forEach(visit);
+      }
+      visit(page && page.$vm);
+      const vm = matches[args.componentIndex];
+      if (!vm || !vm.$scope) throw new Error('uni-app component instance disappeared');
+      return JSON.parse(JSON.stringify(vm.$scope.data || {}));
+    }, component),
+    10000,
+    `Read uni-app component data ${component.scopeIs}`
+  );
+}
+
+async function invokeUniTap(miniProgram, component, binding) {
+  return withTimeout(
+    () => miniProgram.evaluate(function (args) {
+      const page = getCurrentPages().slice(-1)[0];
+      const matches = [];
+      function visit(vm) {
+        if (!vm) return;
+        if (vm.$scope && vm.$scope.is === args.component.scopeIs) matches.push(vm);
+        (vm.$children || []).forEach(visit);
+      }
+      function readPath(root, expression) {
+        if (!expression) return undefined;
+        const parts = expression.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean);
+        let value = root;
+        for (const part of parts) {
+          if (value == null) return undefined;
+          value = value[part];
+        }
+        return value;
+      }
+      visit(page && page.$vm);
+      const vm = matches[args.component.componentIndex];
+      if (!vm || !vm.$scope) throw new Error('uni-app component instance disappeared');
+      const scope = vm.$scope;
+      const data = scope.data || {};
+      const context = Object.assign({}, data);
+      if (args.binding.loopExpression) {
+        const list = readPath(data, args.binding.loopExpression);
+        if (!Array.isArray(list)) throw new Error('wx:for expression did not resolve to an array');
+        if (args.binding.loopIndex === null) {
+          throw new Error('selector must use :nth-child(n) to target a wx:for item');
+        }
+        if (args.binding.loopIndex < 0 || args.binding.loopIndex >= list.length) {
+          throw new Error('selector :nth-child(n) is outside the rendered wx:for list');
+        }
+        context[args.binding.loopItem] = list[args.binding.loopIndex];
+      }
+      const boundValue = args.binding.eventExpression
+        ? readPath(context, args.binding.eventExpression)
+        : args.binding.eventLiteral;
+      const handler = typeof boundValue === 'function' ? boundValue : scope[boundValue];
+      if (typeof handler !== 'function') {
+        throw new Error('template tap handler is not callable: ' + String(boundValue));
+      }
+      const dataset = {};
+      args.binding.dataset.forEach((item) => {
+        dataset[item.name] = item.expression ? readPath(context, item.expression) : item.literal;
+      });
+      const id = args.binding.idExpression
+        ? readPath(context, args.binding.idExpression)
+        : args.binding.idLiteral;
+      const before = JSON.parse(JSON.stringify(data));
+      handler.call(scope, {
+        type: 'tap',
+        timeStamp: Date.now(),
+        target: { id: id || '', dataset },
+        currentTarget: { id: id || '', dataset },
+        mark: {},
+        detail: {},
+        touches: [],
+        changedTouches: []
+      });
+      return {
+        before,
+        handlerName: typeof boundValue === 'string' ? boundValue : '(function)',
+        dataset,
+        id: id || ''
+      };
+    }, { component, binding }),
+    15000,
+    `Invoke tap on ${component.scopeIs}`
+  );
 }
 
 async function inspectSelectors(miniProgram, page, selectors, timeout) {
@@ -344,8 +762,119 @@ async function runRoutes(miniProgram, args, selectors) {
   return results;
 }
 
+function evaluateInteractionChecks(step, action) {
+  const expected = step.expect || { componentDataChanged: true };
+  const checks = { handlerInvoked: action.handlerInvoked === true };
+  if (Object.hasOwn(expected, 'componentDataChanged')) {
+    checks.componentDataChanged = action.componentDataChanged === expected.componentDataChanged;
+  }
+  if (Object.hasOwn(expected, 'screenshotChanged')) {
+    checks.screenshotChanged = action.screenshotChanged === expected.screenshotChanged;
+  }
+  if (expected.route) checks.route = normalizeRoute(action.routeAfter) === normalizeRoute(expected.route);
+  return { expected, checks, passed: Object.values(checks).every(Boolean) };
+}
+
+function safeStepName(step, index) {
+  const raw = step.label || `${step.action || 'action'}-${index + 1}`;
+  return raw.replace(/[^A-Za-z0-9\u4e00-\u9fff_-]+/g, '-');
+}
+
+async function runInteractionFlow(miniProgram, args, selectors, flow) {
+  if (!flow.route || !Array.isArray(flow.steps) || !flow.steps.length) {
+    throw new Error('Interaction flow needs route and a non-empty steps array.');
+  }
+  const results = [];
+  let page = await withTimeout(() => miniProgram.reLaunch(flow.route), 30000, `reLaunch ${flow.route}`);
+  await page.waitFor(args.wait);
+  let beforeCapture = await capture(miniProgram, page, args.outDir, '01-interaction-before', selectors, args);
+  results.push(beforeCapture);
+
+  for (let index = 0; index < flow.steps.length; index += 1) {
+    const step = flow.steps[index];
+    const stepName = safeStepName(step, index);
+    const action = {
+      label: `interaction-${stepName}`,
+      type: 'interaction',
+      action: step.action || 'tap',
+      component: step.component || '',
+      selector: step.selector || '',
+      routeBefore: page.path,
+      beforeScreenshot: beforeCapture.screenshot,
+      handlerInvoked: false,
+      passed: false
+    };
+    try {
+      if (action.action !== 'tap') throw new Error(`暂不支持的交互动作：${action.action}`);
+      if (!step.component) throw new Error('uni-app 深层交互步骤必须提供 component');
+      if (!step.selector) throw new Error('交互步骤必须提供 selector');
+
+      const component = await findUniComponent(miniProgram, step.component, step.componentIndex);
+      const wxmlPath = componentWxmlPath(args.project, component.scopeIs);
+      const binding = resolveTapBinding(fs.readFileSync(wxmlPath, 'utf8'), step.selector);
+      const invocation = await invokeUniTap(miniProgram, component, binding);
+      action.handlerInvoked = true;
+      action.componentName = component.name;
+      action.componentPath = component.scopeIs;
+      action.componentIndex = component.componentIndex;
+      action.wxmlPath = wxmlPath;
+      action.matchedNode = {
+        tag: binding.tag,
+        text: binding.text,
+        eventAttribute: binding.eventAttribute,
+        eventExpression: binding.eventExpression || binding.eventLiteral,
+        loopIndex: binding.loopIndex
+      };
+      action.handlerName = invocation.handlerName;
+      action.eventDataset = invocation.dataset;
+
+      await page.waitFor(Number(step.wait ?? 600));
+      page = await withTimeout(() => miniProgram.currentPage(), 10000, 'currentPage after step');
+      action.routeAfter = page.path;
+      if (normalizeRoute(action.routeAfter) === normalizeRoute(action.routeBefore)) {
+        try {
+          const afterData = await readUniComponentData(miniProgram, component);
+          action.changedComponentDataKeys = changedTopLevelKeys(invocation.before, afterData);
+          action.componentDataChanged = action.changedComponentDataKeys.length > 0;
+        } catch (error) {
+          if (!String(error?.message || error).includes('component instance disappeared')) throw error;
+          action.changedComponentDataKeys = ['$component-unmounted'];
+          action.componentDataChanged = true;
+          action.componentDataUnavailable = '点击后旧组件已正常卸载';
+        }
+      } else {
+        action.changedComponentDataKeys = [];
+        action.componentDataChanged = false;
+        action.componentDataUnavailable = '点击后页面已跳转';
+      }
+
+      const afterCapture = await capture(
+        miniProgram,
+        page,
+        args.outDir,
+        `${String(index + 2).padStart(2, '0')}-${stepName}-after`,
+        selectors,
+        args
+      );
+      action.afterScreenshot = afterCapture.screenshot;
+      action.screenshotChanged = hashFile(action.beforeScreenshot) !== hashFile(action.afterScreenshot);
+      Object.assign(action, evaluateInteractionChecks(step, action));
+      results.push(action, afterCapture);
+      beforeCapture = afterCapture;
+    } catch (error) {
+      action.error = error && error.message ? error.message : String(error);
+      action.routeAfter = page.path;
+      results.push(action);
+    }
+  }
+  return results;
+}
+
 async function runConfiguredFlow(miniProgram, args, selectors, config, name) {
   const flow = config.flows && config.flows[name];
+  if (flow && !Array.isArray(flow) && flow.route && Array.isArray(flow.steps)) {
+    return runInteractionFlow(miniProgram, args, selectors, flow);
+  }
   const routes = Array.isArray(flow) ? flow : config.routes;
   if (!Array.isArray(routes) || !routes.length) {
     throw new Error(`Flow "${name}" needs config.flows.${name} or config.routes as a route array.`);
@@ -410,10 +939,46 @@ async function probeReady(miniProgram) {
   return probe.ok && probe.value && probe.value.path ? probe.value : null;
 }
 
+// 产物完整性自检：核对 app.json 注册的每个页面都有 .wxml（与 DevTools 编译检查同逻辑）。
+// 编译产物损坏/过期时该错误只显示在 IDE 内，CLI 输出不带它；先静态自检才能把
+// "产物坏了"和"没编译/会话没就绪"区分开，前者重试启动链路永远无效。
+function verifyCompiledPages(projectPath) {
+  const appJsonPath = path.join(projectPath, 'app.json');
+  if (!fs.existsSync(appJsonPath)) return null;
+  let app;
+  try {
+    app = JSON.parse(fs.readFileSync(appJsonPath, 'utf8'));
+  } catch (err) {
+    return [`app.json 解析失败：${err.message}`];
+  }
+  const missing = [];
+  for (const page of app.pages || []) {
+    if (!fs.existsSync(path.join(projectPath, `${page}.wxml`))) missing.push(`${page}.wxml`);
+  }
+  for (const sub of [...(app.subPackages || []), ...(app.subpackages || [])]) {
+    for (const page of sub.pages || []) {
+      const file = `${sub.root}/${page}.wxml`;
+      if (!fs.existsSync(path.join(projectPath, file))) missing.push(file);
+    }
+  }
+  return missing;
+}
+
 // M3：cli auto 不会触发编译，模拟器未渲染时"连上但一切命令挂起"。
-// 探针失败则补 cli open 触发编译后重探；仍失败报错指向 session.sh；登录过期（code 10）直接报错不重试
+// 探针失败先自检产物完整性：产物损坏直接快速失败（重试启动无效），产物完好才走 cli open 补编译；
+// 仍失败报错指向 session.sh；登录过期（code 10）直接报错不重试
 async function ensureSimulatorReady(miniProgram, cliPath, projectPath) {
   if (await probeReady(miniProgram)) return;
+  const missingPages = verifyCompiledPages(projectPath);
+  if (missingPages !== null && missingPages.length) {
+    throw new Error('编译产物不完整，模拟器必然编译失败，重试启动链路无效。缺失页面文件:\n  '
+      + missingPages.join('\n  ')
+      + '\nuni-app 项目请在项目根重新构建（日常验证 npm run dev:mp-weixin，发布验证 npm run build:mp-weixin，--project 指向对应产物目录）；原生项目检查这些文件是否被误删。');
+  }
+  if (missingPages === null) {
+    throw new Error(`--project 目录下没有 app.json：${projectPath}。`
+      + '请指向编译产物目录：native 为项目根或 miniprogramRoot；uni-app 为 dist/dev/mp-weixin（日常）或 dist/build/mp-weixin（发布）。');
+  }
   console.log('Simulator not responding (probably not compiled), running cli open to trigger compile...');
   spawnSync('bash', ['-lc', 'timeout 80 "$WQA_CLI" open --project "$WQA_PROJECT" >/tmp/wdt-open.log 2>&1; exit 0'], {
     encoding: 'utf8',
@@ -436,7 +1001,7 @@ async function ensureSimulatorReady(miniProgram, cliPath, projectPath) {
   throw new Error('Simulator did not become ready after cli open. Run scripts/wechat-devtools-session.sh for the full boot chain, then rerun.');
 }
 
-(async () => {
+async function main() {
   const args = parseArgs(process.argv);
   if (args.help) {
     console.log(usage());
@@ -494,9 +1059,12 @@ async function ensureSimulatorReady(miniProgram, cliPath, projectPath) {
       if (!args.routes.length) throw new Error('Provide at least one --route, or use --config with --flow <name>.');
       results = await runRoutes(miniProgram, args, selectors);
     }
+    // 逐步骤捕获的失败（item.error / passed=false）不算通过，退出码非零
+    const ok = !results.some((item) => item.error || item.passed === false);
     const summaryPath = path.join(args.outDir, 'summary.json');
-    fs.writeFileSync(summaryPath, JSON.stringify({ cliPath, project: args.project, outDir: args.outDir, results }, null, 2));
-    console.log(JSON.stringify({ ok: true, summaryPath, outDir: args.outDir, results }, null, 2));
+    fs.writeFileSync(summaryPath, JSON.stringify({ ok, cliPath, project: args.project, outDir: args.outDir, results }, null, 2));
+    console.log(JSON.stringify({ ok, summaryPath, outDir: args.outDir, results }, null, 2));
+    if (!ok) process.exitCode = 1;
   } finally {
     try {
       if (connectedToExisting) {
@@ -514,7 +1082,21 @@ async function ensureSimulatorReady(miniProgram, cliPath, projectPath) {
       }
     }
   }
-})().catch((error) => {
-  console.error(error && error.stack ? error.stack : error);
-  process.exit(1);
-});
+}
+
+module.exports = {
+  parseWxml,
+  parseSelector,
+  findWxmlTarget,
+  resolveTapBinding,
+  changedTopLevelKeys,
+  evaluateInteractionChecks,
+  normalizeRoute
+};
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error && error.stack ? error.stack : error);
+    process.exit(1);
+  });
+}

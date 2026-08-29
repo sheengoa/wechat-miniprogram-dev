@@ -121,10 +121,26 @@ Selector 和 page-data 检查默认 3000ms 超时；selector 全部来自 `--sel
       "sendSelector": ".composer button",
       "typingSelector": ".typing",
       "privacyAgreeSelector": ".privacy-actions button:last-child"
+    },
+    "quotePrivacy": {
+      "route": "/pages/index/index",
+      "steps": [
+        {
+          "label": "展开联系入口",
+          "action": "tap",
+          "component": "pages/index/index",
+          "selector": ".promo-toggle",
+          "expect": { "componentDataChanged": true, "screenshotChanged": true }
+        }
+      ]
     }
   }
 }
 ```
+
+### 交互 flow（uni-app 深层组件点击）
+
+steps 式 flow 驱动真实点击验收，适配 uni-app 编译产物：脚本从编译产物 WXML 解析目标节点，定位对应 Vue 组件作用域，调用该节点模板绑定的 tap 处理函数（直接改组件状态不算点击）。每个 step 支持 `component`（Vue 组件名或编译产物路径）、`componentIndex`（同组件多实例时必填）、`selector`（含后代/子代组合与 `:nth-child(n)`；`wx:for` 目标必须用 `:nth-child(n)`）、`wait`，以及 `expect` 断言 `componentDataChanged` / `screenshotChanged` / `route`。运行方式与路由 flow 相同：`--flow quotePrivacy`。
 
 运行配置 flow：
 
