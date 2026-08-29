@@ -74,6 +74,20 @@ description: Use when developing WeChat mini programs end-to-end — requirement
 - 自动化脚本不可用（无 DevTools/服务端口未开）时，允许只做静态检查，但必须向用户声明："本次未经真实渲染验证，不构成验收通过"。
 - AppSecret、密钥等敏感信息不得写入 docs/miniapp/ 或任何 skill 产出文件。
 
+## 问题反馈（skill 自优化闭环）
+
+执行过程中识别出**本 skill 的能力缺陷**时，用 `scripts/report-skill-issue.sh --title "<标题>" --body-file <正文.md>` 向 https://github.com/sheengoa/wechat-miniprogram-dev 提 issue（仓库已内置：判定与红线见本节，脚本负责红线自检、查重与降级），帮助持续优化。
+
+**判定——先排除非 skill 问题，避免噪音**：
+
+- 不属于 skill 问题（按各排障文档处置，不提 issue）：项目自身问题（产物损坏/过期、config 错误、业务代码 bug）、DevTools 或微信平台自身故障、网络与登录环境问题。
+- 属于 skill 能力缺陷（提 issue）：按现有文档执行走不通或相互矛盾、脚本 bug 或误判（如把项目问题归因为会话问题）、规则缺口导致只能自由发挥、排障指引与实际症状对不上、声称支持但实际不可用。
+- 拿不准是否属于 skill 问题时，不自动提，先向用户说明现象并确认。
+
+**内容要求（表达清晰的最小集）**：环节/文件（如 ⑥ references/verification.md、scripts/wechat-visual-qa.js）、现象、预期行为、实际行为、复现要点、环境（OS、DevTools、技术栈）。若会话中已定位根因或做了临时绕过，一并写入。
+
+**红线与透明**：issue 是公开内容——不得包含 AppSecret、私钥、appid、项目业务数据与用户个人信息；提交前在对话中完整展示标题与正文，创建后附 issue 链接。`gh` 未安装或未登录时脚本自动降级：输出完整 issue 文本与手动提单链接，转交用户。
+
 ## 真机验证自动化
 
 本 skill 自包含微信小程序真机验证能力。仅覆盖微信小程序，其他运行时不在范围。
