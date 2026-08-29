@@ -86,7 +86,9 @@ description: Use when developing WeChat mini programs end-to-end — requirement
 
 **内容要求（表达清晰的最小集）**：环节/文件（如 ⑥ references/verification.md、scripts/wechat-visual-qa.js）、现象、预期行为、实际行为、复现要点、环境（OS、DevTools、技术栈）。若会话中已定位根因或做了临时绕过，一并写入。
 
-**红线与透明**：issue 是公开内容——不得包含 AppSecret、私钥、appid、项目业务数据与用户个人信息；提交前在对话中完整展示标题与正文，创建后附 issue 链接。`gh` 未安装或未登录时脚本自动降级：输出完整 issue 文本与手动提单链接，转交用户。
+**红线与透明**：issue 是公开内容——不得包含 AppSecret、私钥、appid、项目业务数据与用户个人信息；提交前在对话中完整展示标题与正文，创建后附 issue 链接。
+
+**认证与降级**：自动提交优先级为 gh 登录态（`gh auth login`）> `GH_TOKEN`/`GITHUB_TOKEN` 环境变量（gh 原生识别，无需交互登录）；都不可用时脚本降级为生成 GitHub 网页预填提单链接（打开即见标题正文，确认提交即可，零工具零凭据依赖），无 node 无法编码 URL 时退回纯文本转交用户。
 
 ## 真机验证自动化
 

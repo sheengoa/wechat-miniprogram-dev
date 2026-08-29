@@ -31,22 +31,35 @@ if grep -nEiq "$SECRET_PATTERN" "$body_file"; then
   exit 1
 fi
 
+# 认证来源（按优先级）：gh 本地登录态（gh auth login）> GH_TOKEN / GITHUB_TOKEN 环境变量（gh 原生识别，无需交互登录）。
+# 两者都不可用或无 gh 时降级：生成 issues/new 预填链接（打开即见标题正文，确认即可提交，零工具依赖），
+# node 不可用无法编码 URL 时退回纯文本。skill 各工具的前提环境含 Node.js，编码通常可用。
+
+url_encode() {
+  printf '%s' "$1" | node -e 'let d="";process.stdin.setEncoding("utf8");process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>process.stdout.write(encodeURIComponent(d)))' 2>/dev/null
+}
+
 print_manual() {
+  local enc_title enc_body
+  enc_title=$(url_encode "$title")
+  enc_body=$(url_encode "$(cat "$body_file")")
+  if [ -n "$enc_title" ] && [ -n "$enc_body" ]; then
+    echo "--- 一键提单（已预填标题与正文，打开确认提交即可）---"
+    echo "${ISSUES_URL}?title=${enc_title}&body=${enc_body}"
+  fi
   echo "--- 标题 ---"
   echo "$title"
   echo "--- 正文 ---"
   cat "$body_file"
-  echo "--- 手动提交 ---"
-  echo "$ISSUES_URL"
 }
 
 if ! command -v gh >/dev/null 2>&1; then
-  echo "gh 未安装，降级为手动提单。请将以下内容提交到仓库 issues："
+  echo "gh 未安装，降级为网页提单（无凭据要求）。请打开下方链接确认提交："
   print_manual
   exit 2
 fi
 if ! gh auth status >/dev/null 2>&1; then
-  echo "gh 未登录（先 gh auth login），降级为手动提单。请将以下内容提交到仓库 issues："
+  echo "gh 未登录且未设置 GH_TOKEN/GITHUB_TOKEN，降级为网页提单（可先 gh auth login 或 export GH_TOKEN=<token> 后重试自动提交）。请打开下方链接确认提交："
   print_manual
   exit 2
 fi
