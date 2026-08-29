@@ -9,6 +9,35 @@ PROJ="${1:-}"
 [ -z "$PROJ" ] && { echo "用法: $0 <项目绝对路径>"; exit 1; }
 [ -d "$PROJ" ] || { echo "项目目录不存在: $PROJ"; exit 1; }
 
+# 产物完整性自检：app.json 注册的页面缺 .wxml 时模拟器必然编译失败（该错误只显示在 IDE 内，
+# CLI 输出不带它），先快速失败给出缺失清单与重建指引，避免把产物损坏误判为会话未就绪
+CHECK=$(node -e '
+const fs = require("fs"), path = require("path");
+const proj = process.argv[1];
+const appJson = path.join(proj, "app.json");
+if (!fs.existsSync(appJson)) { console.log("NO_APP_JSON"); process.exit(0); }
+let app;
+try { app = JSON.parse(fs.readFileSync(appJson, "utf8")); } catch (e) { console.log("BADJSON\t" + e.message); process.exit(0); }
+const missing = [];
+for (const p of app.pages || []) if (!fs.existsSync(path.join(proj, p + ".wxml"))) missing.push(p + ".wxml");
+for (const sub of [...(app.subPackages || []), ...(app.subpackages || [])])
+  for (const p of sub.pages || []) {
+    const f = sub.root + "/" + p + ".wxml";
+    if (!fs.existsSync(path.join(proj, f))) missing.push(f);
+  }
+console.log(missing.length ? "MISSING\t" + missing.join(" ") : "OK");
+' "$PROJ" 2>/dev/null)
+case "$CHECK" in
+  OK) ;;
+  NO_APP_JSON) echo "错误: $PROJ 下没有 app.json——请指向编译产物目录（native 为项目根/miniprogramRoot；uni-app 为 dist/dev|build/mp-weixin）"; exit 1 ;;
+  BADJSON*) echo "错误: 编译产物 app.json 解析失败：$(printf '%s' "$CHECK" | cut -f2-)"; exit 1 ;;
+  MISSING*)
+    echo "错误: 编译产物不完整，模拟器必然编译失败，跳过启动链路。缺失页面文件:"
+    printf '%s' "$CHECK" | cut -f2- | tr ' ' '\n' | sed 's/^/  /'
+    echo "uni-app 项目请在项目根重新构建（npm run dev:mp-weixin 或 build:mp-weixin）；原生项目检查文件是否被误删"
+    exit 1 ;;
+esac
+
 AUTO_PORT="${AUTO_PORT:-29431}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 AUTOMATOR_DIR="${WECHAT_AUTOMATOR_DIR:-/tmp/wechat-devtools-automator}"
@@ -18,6 +47,15 @@ OPEN_RETRY=2      # cli open 最大尝试次数
 PROBE_RETRY=5     # 探针最大尝试次数
 
 log(){ echo "$(date +%H:%M:%S) $*"; }
+
+# 按端口杀持有者：AppImage --appimage-extract-and-run 的子进程名会被改为 exe，
+# pkill 模式匹配不到会留孤儿占端口，自动化连上的是旧编译（探针照样"就绪"但内容陈旧）
+free_port(){
+  local port="$1" pids
+  [ -z "$port" ] && return 0
+  pids=$(ss -tlnp 2>/dev/null | grep ":$port " | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u)
+  [ -n "$pids" ] && echo "$pids" | xargs -r kill -9 2>/dev/null
+}
 
 # 强杀：pkill SIGTERM → 等 3s → kill -9。用 timeout 包裹防止卡死
 # pattern 经环境变量传入 bash -c（env 不在进程 cmdline 里），避免 pkill -f 匹配到自身命令行自杀、L2 兜底失效
@@ -52,7 +90,16 @@ cleanup(){
   pkill -9 -f 'wechat[-]devtools[.]AppImage' 2>/dev/null
   pkill -9 -f 'wechat[-]devtools[.]cli' 2>/dev/null
   sleep 2
+  # 子进程名是 exe，pkill 匹配不到：按 IDE 端口与自动化端口补杀孤儿，并验证释放
+  local ide_port
+  ide_port=$(cat ~/.config/wechat-devtools/Default/.ide 2>/dev/null)
+  free_port "$ide_port"
+  free_port "$AUTO_PORT"
   rm -f ~/.config/wechat-devtools/Default/.ide ~/.config/wechat-devtools/Default/.ide-status
+  if ss -tln 2>/dev/null | grep -qE ":($AUTO_PORT|${ide_port:-0}) "; then
+    sleep 1
+    free_port "$AUTO_PORT"; free_port "$ide_port"
+  fi
 }
 
 # CLI 发现：环境变量 > AppImage 同级目录 > 常驻 squashfs-root > /tmp 提取目录
@@ -123,11 +170,21 @@ MAIN_DEADLINE=$BUDGET_TOTAL
 
 # 检测 DevTools 是否已在运行，已运行则复用，否则清理后启动
 # 复用前验证端口确实在监听：陈旧的 On 文件会让后续 cli 全部打到死端口（M2 坑）
+# 复用前校验上次打开的工程：IDE 单窗口单工程，cli open 不保证切换重编译，
+# 工程不一致时模拟器跑的是旧工程（探针照样就绪），必须清理重启
+LAST_PROJ_FILE=/tmp/wdt-session-last-project
 st=$(cat ~/.config/wechat-devtools/Default/.ide-status 2>/dev/null)
 IDE_PORT=$(cat ~/.config/wechat-devtools/Default/.ide 2>/dev/null)
 if [ "$st" = "On" ] && [ -n "$IDE_PORT" ] && ss -tln 2>/dev/null | grep -q ":$IDE_PORT "; then
-  log "DevTools 已在运行（端口=$IDE_PORT，端口监听已验证），复用"
-else
+  if [ -f "$LAST_PROJ_FILE" ] && [ "$(cat "$LAST_PROJ_FILE" 2>/dev/null)" != "$PROJ" ]; then
+    log "IDE 正在运行但打开的是其他工程（上次: $(cat "$LAST_PROJ_FILE" 2>/dev/null)），清理重启"
+    cleanup
+    st=""
+  else
+    log "DevTools 已在运行（端口=$IDE_PORT，端口监听已验证），复用"
+  fi
+fi
+if [ "$st" != "On" ]; then
   log "清理残留并启动 IDE"
   cleanup
   log "启动 IDE（--disable-gpu 绕开 Linux Skyline 后端故障）"
@@ -178,6 +235,7 @@ for attempt in $(seq 1 $OPEN_RETRY); do
   sleep 3; SECONDS_TOTAL=$((SECONDS_TOTAL+3))
 done
 [ "$OPEN_OK" = 0 ] && log "L2: cli open 多次未见成功标记，靠探针裁决"
+[ "$OPEN_OK" = 1 ] && echo "$PROJ" > "$LAST_PROJ_FILE" 2>/dev/null
 
 # 重新读取 IDE 端口（cli open 可能启动了新实例导致端口变化）
 IDE_PORT=$(cat ~/.config/wechat-devtools/Default/.ide 2>/dev/null)

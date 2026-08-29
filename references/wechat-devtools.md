@@ -22,7 +22,7 @@
 
 **一键脚本：`bash scripts/wechat-devtools-session.sh <项目路径>`** 实现下述 1-5 步（含多级超时与环境变量覆盖），输出 `SESSION READY` 后再跑 `scripts/wechat-visual-qa.js`。整体预算 420s（`MAIN_DEADLINE`）。
 
-1. **清理**（≤15s）：杀干净所有 DevTools 进程 + `rm -f .ide .ide-status`。pkill 模式用 `[x]` 方括号写法或经环境变量传入，避免匹配到自身命令行自杀（M1 坑）。
+1. **清理**（≤15s）：杀干净所有 DevTools 进程 + `rm -f .ide .ide-status`。pkill 模式用 `[x]` 方括号写法或经环境变量传入，避免匹配到自身命令行自杀（M1 坑）。AppImage `--appimage-extract-and-run` 的子进程名会被改为 `exe`，pkill 匹配不到会留孤儿占端口（自动化连上旧编译、探针照样就绪），所以按 IDE 端口与自动化端口补杀持有者并验证释放；复用运行中的 IDE 前先核对上次打开的工程路径，不一致必须清理重启（`cli open` 不保证切换工程重编译）。
 2. **单实例启动**（≤160s，4s×40 轮询；L2 加 `--no-sandbox` 重启再试 60s）：`nohup <AppImage> --appimage-extract-and-run --disable-gpu --disable-software-rasterizer &`——Linux 下 Skyline 模拟器后端常起不来 → 黑屏，关 GPU 绕开。
 3. **触发编译**（≤80s×2 次重试）：`cli open --project <path>`——**`cli auto` 不会触发编译**，模拟器不渲染时自动化的表现是"WS 连接成功但一切命令挂起"（听而不应）。CLI 报"需要重新登录"（code 10）→ 立即失败退出，提示用户在 GUI 登录，不浪费重试预算。open 后重读 `.ide`（cli open 可能拉起新实例导致端口变化）。
 4. **挂自动化（保活）**（≤60s×2 次）：`setsid bash -c "sleep infinity | cli auto --project <path> --auto-port <port>"`——`cli auto` 进程退出会拆掉自动化会话，stdin 供活保会话；`ss -tln` + node connect 双重验证端口绑定。"Port in use" → 杀残留 auto 进程后重绑。
@@ -63,6 +63,8 @@
 | Inspector 卡住（summary.json 里 selectorInspectionError/pageDataError） | 旧版 Page Inspector 的无响应 RPC | `--no-selector-inspection --no-page-data` 截图专跑，或调 `--inspection-timeout` |
 | AppImage 无法启动（FUSE 错误） | 缺 FUSE 库或权限不足 | `chmod +x` AppImage；安装 `libfuse2`；或 `--appimage-extract-and-run` |
 | automator 安装失败 | Node < 14 / 网络或 npm 缓存问题 | `node -v` 检查升级；`npm cache clean --force` 后重试 |
+| 模拟器报 "app.json 未找到 xxx.wxml"，探针永不就绪 | 编译产物不完整或过期（uni-app watch 中断留下半成品、产物落后于 src） | 编译错误只显示在 IDE 内、CLI 输出不带它，重试启动链路无效；session.sh 与 wechat-visual-qa.js 探针失败时先做产物自检并快速失败列出缺失文件，重新构建（uni-app: `npm run dev:mp-weixin` / `build:mp-weixin`）后再验证 |
+| 交互断言成批失败 handler not callable、槽位值像普通数据（如图片路径）| 模拟器逻辑层陈旧：产物被外部重建后 `cli open`/热重载不刷新已加载 JS，wxml 可能是新的而 render 旧（探针照样就绪）| 全量清理后冷启动（含按端口杀孤儿进程、核对工程路径）；改 src 触发 watch 重编译再重启会话，用渲染数据中新版特有槽位做新鲜度标记 |
 | pkill 误杀自己的 shell | `-f` 模式匹配到调用者自身命令行 | 杀进程逻辑放进脚本文件执行；模式用 `[x]` 方括号写法或经环境变量传入 |
 
 ## 关闭与超时兜底（硬性要求）
