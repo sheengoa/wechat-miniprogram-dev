@@ -235,7 +235,6 @@ for attempt in $(seq 1 $OPEN_RETRY); do
   sleep 3; SECONDS_TOTAL=$((SECONDS_TOTAL+3))
 done
 [ "$OPEN_OK" = 0 ] && log "L2: cli open 多次未见成功标记，靠探针裁决"
-[ "$OPEN_OK" = 1 ] && echo "$PROJ" > "$LAST_PROJ_FILE" 2>/dev/null
 
 # 重新读取 IDE 端口（cli open 可能启动了新实例导致端口变化）
 IDE_PORT=$(cat ~/.config/wechat-devtools/Default/.ide 2>/dev/null)
@@ -290,6 +289,9 @@ for i in $(seq 1 $PROBE_RETRY); do
   esac
 done
 if [ "$PROBE_OK" = 1 ]; then
+  # 记录事实"该会话已就绪且服务 $PROJ"，供 visual-qa.js 复用会话前核对工程一致性；
+  # 记在探针就绪处而非 cli open 成功处：open 未见成功标记但探针通过的 L2 路径同样有效
+  echo "$PROJ" > "$LAST_PROJ_FILE" 2>/dev/null
   log "SESSION READY"
   exit 0
 fi

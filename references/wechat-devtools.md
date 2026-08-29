@@ -17,6 +17,7 @@
 - CLI 发现优先级：`WECHAT_DEVTOOLS_CLI` > AppImage 同级目录 > `~/.cache/wechat-devtools/squashfs-root/bin` > `/tmp/appimage_extracted_*/bin`。
 - 端口已开仍连不上 → 关闭残留 DevTools 实例后重试。
 - 确认只跑**一个实例**：多实例会互相抢 IDE server 端口和自动化端口。
+- `wechat-visual-qa.js` 复用已有自动化会话前，会核对 `/tmp/wdt-session-last-project`（session.sh 打开工程成功后记录）与 `--project` 是否一致：自动化端口本身不区分工程，连错工程时探针照样就绪，交互断言却打在另一个编译上。
 
 ## 稳定链路（一键脚本已实现）
 

@@ -186,6 +186,16 @@ function loadConfig(configPath) {
   return JSON.parse(raw);
 }
 
+// session.sh 打开工程成功后记录路径。自动化端口本身不区分工程，复用会话前必须核对，
+// 否则连到别的工程上探针照样就绪，而 WXML 解析与交互断言打的是另一个编译
+function readLastSessionProject() {
+  try {
+    return fs.readFileSync('/tmp/wdt-session-last-project', 'utf8').trim();
+  } catch (err) {
+    return '';
+  }
+}
+
 function safeLabel(route, index) {
   return `${String(index + 1).padStart(2, '0')}-${route.replace(/[\\/]/g, '-').replace(/^-/, '')}`;
 }
@@ -1022,6 +1032,12 @@ async function main() {
   let miniProgram;
   const connectedToExisting = spawnSync('bash', ['-lc', `ss -tln 2>/dev/null | grep -q ":${port} "`]).status === 0;
   if (connectedToExisting) {
+    const lastProject = readLastSessionProject();
+    if (lastProject && lastProject !== path.resolve(args.project)) {
+      throw new Error(`端口 ${port} 上的自动化会话属于其他工程（${lastProject}），`
+        + '而 WXML 解析与交互断言必须与 --project 的编译产物一致。'
+        + `请先运行 bash scripts/wechat-devtools-session.sh ${path.resolve(args.project)} 重建会话，或用 --port 换端口。`);
+    }
     console.log(`Port ${port} detected in use, connecting to existing auto session...`);
     const wsEndpoint = `ws://127.0.0.1:${port}`;
     try {
@@ -1061,6 +1077,16 @@ async function main() {
     }
     // 逐步骤捕获的失败（item.error / passed=false）不算通过，退出码非零
     const ok = !results.some((item) => item.error || item.passed === false);
+    if (!ok) {
+      // 成批 "not callable"/组件找不到 通常是逻辑层陈旧（产物重建后 cli open 不刷新已加载
+      // JS），也可能是 config 的组件/选择器与当前编译产物不符——两种处置都提示，不武断定论
+      const failed = results.filter((item) => item.error);
+      if (failed.length >= 2 && failed.every((item) => /not callable|找不到/.test(String(item.error)))) {
+        console.warn('提示: 失败模式疑似模拟器逻辑层陈旧或 config 与编译产物不符。'
+          + '处置: ① bash scripts/wechat-devtools-session.sh <项目路径> 全量清理冷启动后重跑；'
+          + '② 若冷启动后仍失败，核对 config 的 component/selector 是否与当前产物一致。');
+      }
+    }
     const summaryPath = path.join(args.outDir, 'summary.json');
     fs.writeFileSync(summaryPath, JSON.stringify({ ok, cliPath, project: args.project, outDir: args.outDir, results }, null, 2));
     console.log(JSON.stringify({ ok, summaryPath, outDir: args.outDir, results }, null, 2));
