@@ -126,12 +126,20 @@ function attachSimulatorDiagnostics(miniProgram) {
       // 旧版 automator 无事件通道时忽略，不影响主流程
     }
   };
+  const brief = (value) => {
+    try {
+      return JSON.stringify(value).slice(0, 300);
+    } catch (stringifyError) {
+      // 循环引用等无法序列化的值降级为字符串，事件处理器自身绝不能再抛错
+      return String(value).slice(0, 300);
+    }
+  };
   on('exception', (error) => {
     console.warn(`[simulator exception] ${describeFailure(error)}`);
   });
   on('console', (message) => {
     if (message && message.type === 'error') {
-      console.warn(`[simulator console.error] ${JSON.stringify(message.args || message).slice(0, 300)}`);
+      console.warn(`[simulator console.error] ${brief(message.args || message)}`);
     }
   });
 }

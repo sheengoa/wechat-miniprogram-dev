@@ -118,3 +118,24 @@ test('attachSimulatorDiagnostics 订阅 exception/console 且容忍无事件通�
   assert.match(warns[0], /someView is not defined/);
   assert.match(warns[1], /simulator console\.error/);
 });
+
+test('attachSimulatorDiagnostics 对循环引用的 console 参数不抛错', () => {
+  const listeners = {};
+  attachSimulatorDiagnostics({
+    on(name, handler) {
+      listeners[name] = handler;
+    }
+  });
+  const circular = {};
+  circular.self = circular;
+  const warns = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warns.push(message);
+  try {
+    listeners.console({ type: 'error', args: [circular] });
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /simulator console\.error/);
+});
