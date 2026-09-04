@@ -47,6 +47,7 @@ description: Use when developing WeChat mini programs end-to-end — requirement
     - pages: []
     - 验证产物目录: native 为项目根；uniapp 为 dist/dev|build/mp-weixin（② 选型后回填）
     - 设计规范基线: docs/miniapp/design-baseline.md 的路径（③ 产生后回填）
+    - 云端资源: 无 / 或"已部署函数、集合、环境变量配置摘要 + 最后验证时间"（首次部署后回填；判断远端状态先 `tcb fn list`/控制台对账，不靠记忆）
 
 `docs/miniapp/decisions.md`：记录关键决策（选型理由、方案取舍、版本变更）。
 每个阶段过门时更新 state.md；新会话先读它，不重复已过的门禁。
