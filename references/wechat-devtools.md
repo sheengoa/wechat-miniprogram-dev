@@ -62,11 +62,26 @@
 | 路由失败 | 路由不以 `/pages/...` 开头或不在 `app.json` | 核对路由与页面注册 |
 | 截图全白/全黑 | 模拟器未渲染完成就截图 | 增加 `--wait`；确认探针已返回页面路径再截图 |
 | Inspector 卡住（summary.json 里 selectorInspectionError/pageDataError） | 旧版 Page Inspector 的无响应 RPC | `--no-selector-inspection --no-page-data` 截图专跑，或调 `--inspection-timeout` |
+| currentPage/截图/evaluate 正常，但 page.$、page.$$ 一律超时（全量重启 IDE 也无效） | 元素查询 RPC 通道故障（环境级，非项目问题；已观测跨多个全新实例复现） | 交互与选择器验证走「元素通道故障的补偿验证」；截图、导航、evaluate、`wx.createSelectorQuery` 仍可用，不要反复重启浪费时间 |
+| 脚本以一句不透明的 "Uncaught [object Object]" 崩栈退出 | 模拟器侧未捕获异常经自动化通道弹回，automator 转成无上下文的 Error | 脚本已订阅 exception/console.error 事件把真实异常打到日志并附处置提示；先修页面异常再重跑 |
 | AppImage 无法启动（FUSE 错误） | 缺 FUSE 库或权限不足 | `chmod +x` AppImage；安装 `libfuse2`；或 `--appimage-extract-and-run` |
 | automator 安装失败 | Node < 14 / 网络或 npm 缓存问题 | `node -v` 检查升级；`npm cache clean --force` 后重试 |
 | 模拟器报 "app.json 未找到 xxx.wxml"，探针永不就绪 | 编译产物不完整或过期（uni-app watch 中断留下半成品、产物落后于 src） | 编译错误只显示在 IDE 内、CLI 输出不带它，重试启动链路无效；session.sh 与 wechat-visual-qa.js 探针失败时先做产物自检并快速失败列出缺失文件，重新构建（uni-app: `npm run dev:mp-weixin` / `build:mp-weixin`）后再验证 |
 | 交互断言成批失败 handler not callable、槽位值像普通数据（如图片路径）| 模拟器逻辑层陈旧：产物被外部重建后 `cli open`/热重载不刷新已加载 JS，wxml 可能是新的而 render 旧（探针照样就绪）| 全量清理后冷启动（含按端口杀孤儿进程、核对工程路径）；改 src 触发 watch 重编译再重启会话，用渲染数据中新版特有槽位做新鲜度标记 |
 | pkill 误杀自己的 shell | `-f` 模式匹配到调用者自身命令行 | 杀进程逻辑放进脚本文件执行；模式用 `[x]` 方括号写法或经环境变量传入 |
+
+## 元素查询通道故障的补偿验证
+
+症状识别：`currentPage()`、`screenshot()`、`evaluate()`、`reLaunch()` 都正常应答，但 `page.$` / `page.$$` 对任何选择器（哪怕 `view`）一律超时，且换页面、重启会话、全量重启 IDE 均不能恢复。这是自动化元素查询 RPC 的环境级故障，不是项目代码问题——不要反复重启浪费时间。
+
+元素查询不可用时的替代验证路径（按证据强度排列）：
+
+1. **静态绑定检查**：在编译产物 wxml 里确认目标节点的事件绑定（如 `bindtap="{{q}}"`），再到同名 js 里确认该占位符指向预期处理函数——证明"节点 → 处理函数"链路在产物里成立。
+2. **运行时数据断言**：`mini.evaluate()` 跑在逻辑层，不受元素通道影响。可在页面 `onLoad` 后用 `page.$scope.data`（uni-app）或 `wx.createSelectorQuery().selectAll(sel).boundingClientRect(...)` 断言渲染数据/节点数量。
+3. **纯逻辑单测**：交互里的可提取逻辑（计数器、状态机、合并规则）抽成纯模块用 `node --test` 覆盖。
+4. **汇报按 C 档声明**：明确写"元素通道故障，实点交互降级为静态绑定 + 数据断言 + 单测补偿"，真机实点列入部署后/真机验收项。
+
+`evaluate` 注意：uni-app Vue3 生产编译会把 `<script setup>` 的处理函数内联进渲染闭包，`$vm` 上拿不到处理函数引用，**不要**试图从外部直接调用页面方法；触发交互只能靠元素 tap（通道正常时）或真机。
 
 ## 关闭与超时兜底（硬性要求）
 

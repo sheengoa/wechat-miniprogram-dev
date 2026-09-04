@@ -2,6 +2,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const util = require('util');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 
@@ -97,6 +98,42 @@ async function tryWithTimeout(task, timeout, label) {
 
 function homeDir() {
   return process.env.HOME || os.homedir();
+}
+
+// DevTools 会把模拟器侧的未捕获异常作为错误帧经自动化通道弹回，automator 常将其转成
+// 只剩 "Uncaught [object Object]" 一句话的 Error，直接打印无法定位。这里统一转成
+// 可读诊断：Error 给消息+堆栈，不透明错误附处置提示，其他值用 util.inspect 展开。
+function describeFailure(value) {
+  if (value instanceof Error) {
+    const opaque = /^Uncaught \[object /i.test(value.message || '');
+    const hint = opaque
+      ? '\n提示: 该错误通常由模拟器侧未捕获异常经自动化通道弹回。处置: ① 先跑单页 --route 截图确认自动化通道；'
+        + '② 排查目标页面是否有未捕获异常（脚本已订阅 exception/console.error 事件，输出在上方日志）；'
+        + '③ 冷启动会话（wechat-devtools-session.sh）后重跑。'
+      : '';
+    return `${value.message}\n${value.stack || ''}${hint}`;
+  }
+  return util.inspect(value, { depth: 3 });
+}
+
+// 订阅模拟器异常与控制台错误事件：自动化通道里不透明的 "Uncaught [object Object]"
+// 多源于此，提前订阅才能把真实异常内容留在日志里。
+function attachSimulatorDiagnostics(miniProgram) {
+  const on = (name, handler) => {
+    try {
+      if (typeof miniProgram.on === 'function') miniProgram.on(name, handler);
+    } catch (error) {
+      // 旧版 automator 无事件通道时忽略，不影响主流程
+    }
+  };
+  on('exception', (error) => {
+    console.warn(`[simulator exception] ${describeFailure(error)}`);
+  });
+  on('console', (message) => {
+    if (message && message.type === 'error') {
+      console.warn(`[simulator console.error] ${JSON.stringify(message.args || message).slice(0, 300)}`);
+    }
+  });
 }
 
 function ideStatusFile() {
@@ -1063,6 +1100,7 @@ async function main() {
   }
 
   try {
+    attachSimulatorDiagnostics(miniProgram);
     await ensureSimulatorReady(miniProgram, cliPath, args.project);
     if (args.evalFile) {
       const seed = require(path.resolve(args.evalFile));
@@ -1117,12 +1155,24 @@ module.exports = {
   resolveTapBinding,
   changedTopLevelKeys,
   evaluateInteractionChecks,
-  normalizeRoute
+  normalizeRoute,
+  describeFailure,
+  attachSimulatorDiagnostics
 };
 
 if (require.main === module) {
+  // IDE 侧推送的错误帧经 automator 可能变成无 message 的拒绝/异常；兜底转成可读诊断并
+  // 非零退出，避免进程带着一句 "Uncaught [object Object]" 崩掉、留下不可诊断的现场。
+  process.on('unhandledRejection', (reason) => {
+    console.error(`[wechat-visual-qa] unhandled rejection: ${describeFailure(reason)}`);
+    process.exit(1);
+  });
+  process.on('uncaughtException', (error) => {
+    console.error(`[wechat-visual-qa] uncaught exception: ${describeFailure(error)}`);
+    process.exit(1);
+  });
   main().catch((error) => {
-    console.error(error && error.stack ? error.stack : error);
+    console.error(describeFailure(error));
     process.exit(1);
   });
 }

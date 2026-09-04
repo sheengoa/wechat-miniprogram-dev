@@ -7,7 +7,9 @@ const {
   resolveTapBinding,
   changedTopLevelKeys,
   evaluateInteractionChecks,
-  normalizeRoute
+  normalizeRoute,
+  describeFailure,
+  attachSimulatorDiagnostics
 } = require('./wechat-visual-qa.js');
 
 test('解析普通节点的 tap 绑定和静态文本', () => {
@@ -69,4 +71,50 @@ test('路由断言兼容前导斜杠和查询参数', () => {
     { handlerInvoked: true, routeAfter: 'pages/detail/detail' }
   );
   assert.equal(result.passed, true);
+});
+
+test('describeFailure 对 Error 输出消息与堆栈，对不透明错误附处置提示', () => {
+  const error = new Error('Automator connect timed out after 30000ms');
+  const text = describeFailure(error);
+  assert.match(text, /Automator connect timed out/);
+  assert.match(text, /at /);
+  assert.doesNotMatch(text, /处置/);
+
+  const opaque = describeFailure(new Error('Uncaught [object Object]'));
+  assert.match(opaque, /Uncaught \[object Object\]/);
+  assert.match(opaque, /处置/);
+});
+
+test('describeFailure 对非 Error 值用 inspect 展开', () => {
+  const text = describeFailure({ code: -1, errMsg: 'writeEmployeeList:fail' });
+  assert.match(text, /writeEmployeeList:fail/);
+  assert.match(text, /code/);
+});
+
+test('attachSimulatorDiagnostics 订阅 exception/console 且容忍无事件通道', () => {
+  const listeners = {};
+  const fake = {
+    on(name, handler) {
+      listeners[name] = handler;
+    }
+  };
+  attachSimulatorDiagnostics(fake);
+  assert.equal(typeof listeners.exception, 'function');
+  assert.equal(typeof listeners.console, 'function');
+
+  const warns = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warns.push(message);
+  try {
+    listeners.exception(new Error('someView is not defined'));
+    listeners.console({ type: 'error', args: ['a', 'b'] });
+    listeners.console({ type: 'log', args: ['noise'] });
+    attachSimulatorDiagnostics({});
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(warns.length, 2);
+  assert.match(warns[0], /simulator exception/);
+  assert.match(warns[0], /someView is not defined/);
+  assert.match(warns[1], /simulator console\.error/);
 });
