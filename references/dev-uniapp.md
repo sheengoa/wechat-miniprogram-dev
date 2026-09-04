@@ -45,6 +45,7 @@ Vue3 + Vite 工程：源码在 `src/`（`App.vue`、`main.js`、`manifest.json`�
 - 组件标签用 uni-app 内置组件映射（`view`/`text`/`image`/`scroll-view` 等），不要在 `.vue` 里写 wxml 独有写法。原生组件（canvas / live-player / map 等）在 uni-app 的支持面与行为差异先查官方文档确认，确认不支持或行为不符就换方案——这正是 selection.md 把"重交互/游戏化页面"判给原生的原因，编译层踩坑返工代价高。
 - API 规则一句话：**跨端语义找 `uni.*`，微信专属进条件编译用 `wx.*`**。业务请求统一 `uni.request`（不存在"用 wx.request 还是 uni.request"的选择题）；`wx.showShareMenu`、`wx.cloud` 等微信专属 API 放进 `#ifdef MP-WEIXIN` 块原样调用，不裸写在共享代码里。
 - 样式单位 rpx 直接可用；页面隔离与 `onUnload`/`onHide` 清理定时器、监听的要求同原生（design.md 的 UI 适配硬规则对 uni-app 栈同样生效：胶囊避让、安全区等经条件编译取微信专属 API 获取）。
+- **模板根级不要放相邻的 v-if / v-else 兄弟块**（vue3 编译器 5.15 实测）：与 v-for 组合时编译产物 `wx:if` 与 `wx:for` 的数据键会错位绑定——页面 data 完全正确、渲染出来却是若干空卡，极像数据层 bug。规避：外面套一层普通 `view`，让 v-if/v-else 不在根级相邻。定位方法：对比编译产物 `page.wxml` 的绑定键与 `page.js` 渲染配置的赋值键是否配套；产物与运行时数据都"看起来对"时，用真实渲染截图定案。
 
 ## 云开发（backend=cloudbase 时）
 
@@ -58,9 +59,11 @@ Vue3 + Vite 工程：源码在 `src/`（`App.vue`、`main.js`、`manifest.json`�
 - 新增页面先注册进 `src/pages.json`（`pages` 或 `subPackages`）再编译，注册后同步回填 `docs/miniapp/state.md` 的 `pages` 字段，两处保持一致。
 - 每个 `input`/`textarea` 有对应 `data` 绑定与校验（必填、格式如手机号 `^1\d{10}$`）；弹层有开启/关闭两条路径与遮罩拦截，不允许"点了没反应"。
 - 测试环节（单元/冒烟）是否让位给测试类 skill，按 references/coexist.md 的"⑤ 测试"节结论执行：环境里有 TDD / 单元测试类 skill 就让位给它们覆盖逻辑层（`src/services/`、`src/utils/` 等纯逻辑模块）的用例先行与回归，页面真渲染表现仍归 ⑥ 把关；没有就用内置冒烟 + 手测清单，不为补测试阻塞功能交付。写了再多单元测试也不替代 ⑥。
+- **可测性约定**：`node --test` 直跑的用例只能 import 纯逻辑模块——Node 22 对裸 JSON import（`import x from './x.json'`）抛 `ERR_IMPORT_ATTRIBUTE_MISSING`，而 uni/Vite 的构建链又依赖这种写法，所以 `templates.json` 这类数据文件只留在装配层。共享模块遵循"**纯逻辑与数据装配分离**"：合并/校验/状态机等纯函数放独立模块、默认数据由调用方传入，页面负责用 `getStoreProduct` 之类的装配器喂数据（industry-showroom 的 `src/data/store-goods.js` 即此模式）。
 
 ## 验证衔接
 
 - ⑥ 阶段的 `scripts/wechat-visual-qa.js --project` 指向 dist 产物目录：日常开发验证 `dist/dev/mp-weixin`，发布前验证 `dist/build/mp-weixin`（与技术栈档案"验证产物目录"字段一致）。
 - **铁律：`src/` 改动（`.vue`、`pages.json`、`manifest.json`、`uni.scss`、`static/` 资源）后必须重新编译再验证**——watch 进程要等它编译完，发布验证先跑 `npm run build:mp-weixin`。产物目录里没有的改动等于不存在的改动，⑥ 截图看到的永远是产物而非源码。
+- **产物完整性判据**：构建可能被超时中断或在收尾阶段挂起（观测：bundle 一两分钟写完，进程仍空转，`static/` 拷贝被跳过）。用渲染截图下结论前先核对产物完整性：① `dist/.../static/` 子目录与引用的图片齐全；② 每个页面有 `.js/.json/.wxml/.wxss` 四件套；③ 本次改动相关文案能在产物中 grep 到。缺什么补什么——static 缺失可直接 `cp -r src/static dist/<产物目录>/static`，bundle 不完整则重跑构建。
 - 功能块完成 → 立即按 references/verification.md 走 ⑥，不要攒到最后；uni-app 多出的编译步骤不是推迟验证的理由，反而是最容易"以为改了其实没编"的栈。
